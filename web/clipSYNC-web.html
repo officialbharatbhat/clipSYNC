@@ -1,0 +1,301 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>clipSYNC Web v2.0</title>
+<style>
+  :root {
+    --bg: #0f1117; --card: #181c26; --card2: #222836; --border: #2c3345;
+    --text: #eef2ff; --muted: #94a3b8; --accent: #60a5fa; --accent-fg: #0b192c;
+    --green: #22c55e; --amber: #f59e0b;
+  }
+  * { box-sizing: border-box; font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif; }
+  body { margin: 0; background: var(--bg); color: var(--text); padding: 20px; display: flex; justify-content: center; }
+  .wrap { width: 100%; max-width: 720px; display: flex; flex-direction: column; gap: 14px; }
+  .head { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+  .title { font-size: 22px; font-weight: 800; letter-spacing: -0.02em; }
+  .badge { font-family: monospace; font-size: 11px; padding: 3px 9px; border-radius: 999px; background: var(--card2); color: var(--accent); font-weight: 700; }
+  .card { background: var(--card); border: 1px solid var(--border); border-radius: 20px; padding: 16px; display: flex; flex-direction: column; gap: 10px; }
+  .row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+  .dot { width: 9px; height: 9px; border-radius: 50%; background: var(--muted); }
+  .dot.on { background: var(--green); }
+  .dot.wait { background: var(--amber); }
+  input, textarea, select {
+    width: 100%; background: var(--card2); color: var(--text); border: 1px solid var(--border);
+    border-radius: 12px; padding: 10px 13px; font-size: 14px; outline: none;
+  }
+  textarea { min-height: 86px; resize: vertical; }
+  button {
+    border: 0; border-radius: 12px; padding: 9px 15px; font-weight: 700; font-size: 13px;
+    cursor: pointer; background: var(--accent); color: var(--accent-fg);
+  }
+  button.sec { background: var(--card2); color: var(--text); border: 1px solid var(--border); }
+  .clip { background: var(--card2); border-radius: 14px; padding: 12px 14px; display: flex; flex-direction: column; gap: 8px; }
+  .clip-meta { display: flex; justify-content: space-between; align-items: center; font-family: monospace; font-size: 11px; color: var(--accent); }
+  .clip-body { font-size: 14px; white-space: pre-wrap; word-break: break-word; }
+  .clip img { max-width: 100%; max-height: 260px; border-radius: 10px; object-fit: contain; background: #000; }
+  .muted { color: var(--muted); font-size: 12.5px; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="head">
+    <div>
+      <div class="title">clipSYNC <span class="badge">Web v2.0</span></div>
+      <div class="muted">Bharat Bhat • E2E AES-256-GCM • Presence + Ghost + Images</div>
+    </div>
+    <div class="row"><span id="dot" class="dot"></span><span id="status" class="muted">Disconnected</span></div>
+  </div>
+
+  <div class="card">
+    <div class="row">
+      <input id="pairInput" placeholder="Paste clipsync:// pairing code from Android app" style="flex:1;min-width:220px" />
+      <select id="roleSelect" style="width:auto">
+        <option value="SECONDARY">Secondary (PC)</option>
+        <option value="PRIMARY">Primary (PC)</option>
+      </select>
+      <button onclick="connectFromPair()">Connect</button>
+    </div>
+    <div id="presenceBar" class="muted">Online devices: —</div>
+  </div>
+
+  <div class="card">
+    <textarea id="sendBox" placeholder="Type/paste text or Ctrl+V an image to send to your phone..."></textarea>
+    <div class="row">
+      <button onclick="sendTextNow('text')">Send Text</button>
+      <button class="sec" onclick="sendTextNow('handoff')">Handoff Link</button>
+      <label class="muted" style="display:flex;align-items:center;gap:5px;cursor:pointer">
+        <input id="ghostChk" type="checkbox" style="width:auto" /> Ghost (30s)
+      </label>
+      <label class="muted" style="display:flex;align-items:center;gap:5px;cursor:pointer">
+        <input id="autoOpenChk" type="checkbox" style="width:auto" /> Auto-Open Handoff
+      </label>
+    </div>
+  </div>
+
+  <div class="card">
+    <div class="row" style="justify-content:space-between">
+      <strong>Live Clips</strong>
+      <button class="sec" onclick="document.getElementById('list').innerHTML=''">Clear</button>
+    </div>
+    <div id="list" style="display:flex;flex-direction:column;gap:8px"></div>
+  </div>
+</div>
+
+<script>
+let cfg = null, ws = null, hb = null, ref = 1;
+const deviceId = "PC_WEB-" + Math.random().toString(36).slice(2, 10);
+const enc = new TextEncoder(), dec = new TextDecoder();
+const presence = {};
+
+function setStatus(state, text) {
+  document.getElementById("dot").className = "dot " + state;
+  document.getElementById("status").textContent = text;
+}
+
+function renderPresence() {
+  const vals = Object.values(presence);
+  document.getElementById("presenceBar").textContent = vals.length
+    ? "Online: " + vals.map(d => `${d.name} (${d.role})`).join(" • ")
+    : "Online devices: none";
+}
+
+async function deriveKey(secret, roomId) {
+  const baseKey = await crypto.subtle.importKey("raw", enc.encode(secret), "PBKDF2", false, ["deriveKey"]);
+  return crypto.subtle.deriveKey(
+    { name: "PBKDF2", salt: enc.encode("clipSYNC:" + roomId), iterations: 10000, hash: "SHA-256" },
+    baseKey, { name: "AES-GCM", length: 256 }, false, ["encrypt", "decrypt"]
+  );
+}
+
+async function encryptText(plain, secret, roomId) {
+  const key = await deriveKey(secret, roomId);
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const ct = new Uint8Array(await crypto.subtle.encrypt({ name: "AES-GCM", iv, tagLength: 128 }, key, enc.encode(plain)));
+  const out = new Uint8Array(iv.length + ct.length);
+  out.set(iv, 0); out.set(ct, iv.length);
+  let bin = "";
+  for (let i = 0; i < out.length; i++) bin += String.fromCharCode(out[i]);
+  return btoa(bin);
+}
+
+async function decryptText(b64, secret, roomId) {
+  try {
+    const raw = Uint8Array.from(atob(b64), c => c.charCodeAt(0));
+    const iv = raw.slice(0, 12), ct = raw.slice(12);
+    const key = await deriveKey(secret, roomId);
+    const pt = await crypto.subtle.decrypt({ name: "AES-GCM", iv, tagLength: 128 }, key, ct);
+    return dec.decode(pt);
+  } catch { return null; }
+}
+
+async function sha256(text) {
+  const buf = await crypto.subtle.digest("SHA-256", enc.encode(text));
+  return [...new Uint8Array(buf)].map(b => b.toString(16).padStart(2, "0")).join("");
+}
+
+function decodeEnvelope(raw) {
+  const t = raw.trim();
+  if (t.startsWith("{") && t.endsWith("}")) {
+    try { const o = JSON.parse(t); if (o && o.v === 2 && typeof o.body === "string") return o; } catch {}
+  }
+  return { v: 2, type: "text", body: raw, ghostSec: 0 };
+}
+
+function addClipCard(meta, env) {
+  const list = document.getElementById("list");
+  const div = document.createElement("div");
+  div.className = "clip";
+  if (env.type === "image") {
+    const isPng = env.body.startsWith("iVBOR");
+    const isJpg = env.body.startsWith("/9j/");
+    const mime = isPng ? "image/png" : (isJpg ? "image/jpeg" : "image/webp");
+    const ext = isPng ? "png" : (isJpg ? "jpg" : "webp");
+    const src = `data:${mime};base64,` + env.body;
+    div.innerHTML = `<div class="clip-meta"><span>${meta} • IMAGE</span><a download="clipSYNC.${ext}" href="${src}"><button style="padding:4px 10px;font-size:12px">Download</button></a></div><img src="${src}" />`;
+  } else {
+    const urlMatch = env.body.match(/https?:\/\/[^\s<>"')\]]+/i);
+    div.innerHTML = `<div class="clip-meta"><span></span><div class="row">
+      ${urlMatch ? `<button class="sec btn-open" style="padding:4px 10px;font-size:12px">Open</button>` : ""}
+      <button class="btn-copy" style="padding:4px 10px;font-size:12px">Copy</button></div></div>
+      <div class="clip-body"></div>`;
+    div.querySelector(".clip-meta span").textContent = meta + (env.ghostSec ? " • GHOST " + env.ghostSec + "s" : "");
+    div.querySelector(".clip-body").textContent = env.body;
+    if (urlMatch) div.querySelector(".btn-open").onclick = () => window.open(urlMatch[0], "_blank", "noopener,noreferrer");
+    div.querySelector(".btn-copy").onclick = () => navigator.clipboard.writeText(env.body);
+  }
+  list.prepend(div);
+  if (env.ghostSec > 0) setTimeout(() => div.remove(), env.ghostSec * 1000);
+}
+
+function connectFromPair() {
+  const raw = document.getElementById("pairInput").value.trim().replace(/^clipsync:\/\//, "");
+  try {
+    cfg = JSON.parse(atob(raw));
+    localStorage.setItem("clipsync_pair", document.getElementById("pairInput").value.trim());
+  } catch { alert("Invalid pairing code"); return; }
+  startSocket();
+}
+
+function startSocket() {
+  if (!cfg) return;
+  if (ws) ws.close();
+  if (hb) clearInterval(hb);
+  const host = cfg.u.replace(/^https?:\/\//, "").replace(/\/$/, "");
+  const topic = `realtime:room_${cfg.r}`;
+  const role = document.getElementById("roleSelect").value;
+  setStatus("wait", "Connecting...");
+  ws = new WebSocket(`wss://${host}/realtime/v1/websocket?apikey=${encodeURIComponent(cfg.k)}&vsn=1.0.0`);
+  let joinRef = "";
+  ws.onopen = () => {
+    const payload = {
+      config: {
+        broadcast: { self: false }, presence: { key: deviceId },
+        postgres_changes: [{ event: "INSERT", schema: "public", table: "clips", filter: `room_id=eq.${cfg.r}` }]
+      }
+    };
+    if (cfg.k.startsWith("eyJ")) payload.access_token = cfg.k;
+    joinRef = String(ref++);
+    ws.send(JSON.stringify({ topic, event: "phx_join", ref: joinRef, payload }));
+    setStatus("on", `Connected (${cfg.r})`);
+    hb = setInterval(() => {
+      if (ws.readyState === 1) ws.send(JSON.stringify({ topic: "phoenix", event: "heartbeat", payload: {}, ref: String(ref++) }));
+    }, 25000);
+  };
+  ws.onmessage = async (ev) => {
+    try {
+      const m = JSON.parse(ev.data);
+      if (m.event === "phx_reply" && String(m.ref) === joinRef && m.payload?.status === "ok") {
+        ws.send(JSON.stringify({
+          topic, event: "presence", ref: String(ref++),
+          payload: { type: "presence", event: "track", payload: { device_id: deviceId, name: "PC Browser", role } }
+        }));
+      } else if (m.event === "presence_state") {
+        Object.keys(presence).forEach(k => delete presence[k]);
+        for (const [k, v] of Object.entries(m.payload || {})) {
+          if (v.metas && v.metas[0]) presence[k] = v.metas[0];
+        }
+        renderPresence();
+      } else if (m.event === "presence_diff") {
+        for (const k of Object.keys(m.payload?.leaves || {})) delete presence[k];
+        for (const [k, v] of Object.entries(m.payload?.joins || {})) {
+          if (v.metas && v.metas[0]) presence[k] = v.metas[0];
+        }
+        renderPresence();
+      } else if (m.event === "postgres_changes" || m.event === "INSERT") {
+        const rec = m.payload?.data?.record || m.payload?.record;
+        if (!rec || rec.sender_id === deviceId) return;
+        const plain = await decryptText(rec.payload, cfg.s, cfg.r);
+        if (!plain) return;
+        const env = decodeEnvelope(plain);
+        if (env.target && env.target !== deviceId) return;
+        if (env.type === "cmd_ring" || env.type === "cmd_snap") return;
+        const from = env.senderName || rec.sender_role;
+        addClipCard(`FROM ${from} • ${new Date().toLocaleTimeString()}`, env);
+        if (env.type === "handoff" && document.getElementById("autoOpenChk").checked) {
+          const u = env.body.match(/https?:\/\/[^\s<>"')\]]+/i);
+          if (u) window.open(u[0], "_blank");
+        }
+      }
+    } catch {}
+  };
+  ws.onclose = () => setStatus("", "Disconnected");
+}
+
+async function pushEnvelope(env) {
+  if (!cfg) return alert("Connect first");
+  const role = document.getElementById("roleSelect").value;
+  const raw = JSON.stringify(env);
+  const payload = await encryptText(raw, cfg.s, cfg.r);
+  const clip_hash = await sha256(env.body);
+  const headers = { "apikey": cfg.k, "Content-Type": "application/json", "Prefer": "return=minimal" };
+  if (cfg.k.startsWith("eyJ")) headers["Authorization"] = "Bearer " + cfg.k;
+  const res = await fetch(`${cfg.u.replace(/\/$/, "")}/rest/v1/clips`, {
+    method: "POST", headers,
+    body: JSON.stringify({ room_id: cfg.r, sender_id: deviceId, sender_role: role, payload, clip_hash })
+  });
+  if (res.ok) {
+    addClipCard(`SENT (${role}) • ${new Date().toLocaleTimeString()}`, env);
+  } else {
+    alert("Send failed: HTTP " + res.status);
+  }
+}
+
+async function sendTextNow(type) {
+  const text = document.getElementById("sendBox").value.trim();
+  if (!text) return;
+  const ghostSec = (type === "text" && document.getElementById("ghostChk").checked) ? 30 : 0;
+  await pushEnvelope({ v: 2, type, body: text, ghostSec, senderName: "PC Browser" });
+  document.getElementById("sendBox").value = "";
+}
+
+// Paste image directly into textarea on PC to send to Phone!
+document.getElementById("sendBox").addEventListener("paste", async (e) => {
+  const items = e.clipboardData?.items || [];
+  for (const it of items) {
+    if (it.type.startsWith("image/")) {
+      e.preventDefault();
+      const blob = it.getAsFile();
+      const img = new Image();
+      img.onload = async () => {
+        const scale = Math.min(1, 1024 / Math.max(img.width, img.height));
+        const c = document.createElement("canvas");
+        c.width = img.width * scale; c.height = img.height * scale;
+        c.getContext("2d").drawImage(img, 0, 0, c.width, c.height);
+        const b64 = c.toDataURL("image/webp", 0.72).split(",")[1];
+        await pushEnvelope({ v: 2, type: "image", body: b64, ghostSec: 0, senderName: "PC Browser" });
+      };
+      img.src = URL.createObjectURL(blob);
+      return;
+    }
+  }
+});
+
+window.onload = () => {
+  const saved = localStorage.getItem("clipsync_pair");
+  if (saved) { document.getElementById("pairInput").value = saved; connectFromPair(); }
+};
+</script>
+</body>
+</html>
