@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-clipSYNC PC Background Auto-Sync Daemon (v3.3.7)
+clipSYNC PC Background Auto-Sync Daemon (v3.3.8)
 True Ctrl+C <-> Android Gboard sync with Wi-Fi Direct LAN TCP (0 SQL, ~5ms)
 + Supabase Realtime Cloud fallback + AES-256-GCM E2E encryption.
 

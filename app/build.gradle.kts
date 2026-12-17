@@ -19,8 +19,8 @@ android {
         applicationId = "com.clip.sync"
         minSdk = 29
         targetSdk = 36
-        versionCode = 26
-        versionName = "3.3.7"
+        versionCode = 28
+        versionName = "3.3.9"
     }
 
     signingConfigs {

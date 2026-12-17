@@ -121,7 +121,10 @@ class ClipSyncService : Service() {
 
         fun stop(context: Context) {
             val i = Intent(context, ClipSyncService::class.java).apply { action = ACTION_STOP }
-            context.startService(i)
+            try {
+                context.startService(i)
+            } catch (_: Exception) {
+            }
         }
 
         fun refreshNotification(context: Context) {
@@ -206,8 +209,12 @@ class ClipSyncService : Service() {
         }
 
         fun stopRing(context: Context) {
+            if (!isRunning) return
             val i = Intent(context, ClipSyncService::class.java).apply { action = ACTION_STOP_RING }
-            context.startService(i)
+            try {
+                context.startService(i)
+            } catch (_: Exception) {
+            }
         }
 
         fun panicWipe(context: Context) {

@@ -4,7 +4,7 @@
 
 Built for low-overhead background operation: when devices share the same Wi-Fi/LAN, clips and full-resolution screenshots transfer directly over local TCP with zero cloud database writes. When devices are on different networks, it seamlessly falls back to Supabase Realtime with AES-256-GCM encryption.
 
-## Features (v3.3.7)
+## Features (v3.3.8)
 
 - **1-Tap Deep Freeze QS Tile (Zero-Lag Gaming)**: Tap the **clipSYNC** Quick Settings tile before gaming to cleanly stop all services, kill `logcat`, unbind listeners, and terminate the app process (`0% CPU`, `0 MB RAM`, zero `InputDispatcher` or `MulticastLock` overhead). Tap again after gaming to resume instantly.
 - **1-Tap Pairing Bundle**: Export/import Supabase URL, API Key, Room ID, and E2E Secret Key in a single copy-paste string.

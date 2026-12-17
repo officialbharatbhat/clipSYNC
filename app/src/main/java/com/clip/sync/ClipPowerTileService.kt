@@ -12,6 +12,8 @@ import android.graphics.Typeface
 import android.graphics.drawable.ColorDrawable
 import android.graphics.drawable.GradientDrawable
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.os.Process
 import android.service.quicksettings.Tile
 import android.service.quicksettings.TileService
@@ -21,12 +23,37 @@ import android.view.ContextThemeWrapper
 import android.view.Gravity
 import android.view.Window
 import android.widget.LinearLayout
+import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
 import androidx.core.content.res.ResourcesCompat
 import com.google.android.material.materialswitch.MaterialSwitch
 
 class ClipPowerTileService : TileService() {
+
+    private data class ConnSnapshot(
+        val peers: List<OnlineDevice>,
+        val lanIds: Set<String>,
+        val netLabel: String,
+        val netBadge: String,
+        val peerCountLabel: String
+    )
+
+    private val tileHandler = Handler(Looper.getMainLooper())
+    private var tileTickStep = 0
+    private var isListening = false
+
+    private val tileTicker = object : Runnable {
+        override fun run() {
+            if (!isListening) return
+            val prefs = Prefs(this@ClipPowerTileService)
+            val active = ClipSyncService.isRunning && prefs.serviceEnabled && !prefs.deepFreezeActive
+            if (!active) return
+            tileTickStep = (tileTickStep + 1) % 3
+            refreshTile()
+            tileHandler.postDelayed(this, 2000L)
+        }
+    }
 
     companion object {
         fun requestUpdate(context: Context) {
@@ -42,7 +69,27 @@ class ClipPowerTileService : TileService() {
 
     override fun onStartListening() {
         super.onStartListening()
+        isListening = true
+        tileTickStep = 0
+        tileHandler.removeCallbacks(tileTicker)
         refreshTile()
+        val prefs = Prefs(this)
+        val active = ClipSyncService.isRunning && prefs.serviceEnabled && !prefs.deepFreezeActive
+        if (active) {
+            tileHandler.postDelayed(tileTicker, 2000L)
+        }
+    }
+
+    override fun onStopListening() {
+        isListening = false
+        tileHandler.removeCallbacks(tileTicker)
+        super.onStopListening()
+    }
+
+    override fun onDestroy() {
+        isListening = false
+        tileHandler.removeCallbacks(tileTicker)
+        super.onDestroy()
     }
 
     override fun onClick() {
@@ -50,6 +97,44 @@ class ClipPowerTileService : TileService() {
         unlockAndRun {
             showHubDialog()
         }
+    }
+
+    private fun buildConnSnapshot(prefs: Prefs): ConnSnapshot {
+        val myId = prefs.deviceId
+        val lanIds = ClipSyncService.lanDevices
+            .map { it.deviceId }
+            .filter { it != myId }
+            .toSet()
+        val merged = linkedMapOf<String, OnlineDevice>()
+        for (d in ClipSyncService.onlineDevices) {
+            if (d.deviceId != myId) merged[d.deviceId] = d
+        }
+        for (d in ClipSyncService.lanDevices) {
+            if (d.deviceId != myId) merged.putIfAbsent(d.deviceId, d)
+        }
+        val peers = merged.values.toList()
+        val hasLan = lanIds.isNotEmpty()
+        val hasCloudOnlyPeer = peers.any { it.deviceId !in lanIds }
+        val hasCloud = ClipSyncService.isConnected
+
+        val netLabel = when {
+            hasLan && hasCloudOnlyPeer -> "LAN + Cloud"
+            hasLan -> "LAN Direct (Wi-Fi)"
+            hasCloud -> "Cloud Sync (Internet)"
+            else -> "Connecting..."
+        }
+        val netBadge = when {
+            hasLan && hasCloudOnlyPeer -> "LAN + CLOUD"
+            hasLan -> "LIVE • LAN"
+            hasCloud -> "LIVE • CLOUD"
+            else -> "ON"
+        }
+        val peerCountLabel = when (peers.size) {
+            0 -> "0 devices connected"
+            1 -> "1 device: ${peers[0].name}"
+            else -> "${peers.size} devices connected"
+        }
+        return ConnSnapshot(peers, lanIds, netLabel, netBadge, peerCountLabel)
     }
 
     private fun showHubDialog() {
@@ -63,7 +148,8 @@ class ClipPowerTileService : TileService() {
         dialog.requestWindowFeature(Window.FEATURE_NO_TITLE)
         dialog.window?.setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
 
-        val isActive = (ClipSyncService.isRunning || prefs.serviceEnabled) && !prefs.deepFreezeActive
+        val isActive = ClipSyncService.isRunning && prefs.serviceEnabled && !prefs.deepFreezeActive
+        val snap = buildConnSnapshot(prefs)
 
         val root = LinearLayout(themedCtx).apply {
             orientation = LinearLayout.VERTICAL
@@ -80,19 +166,21 @@ class ClipPowerTileService : TileService() {
         val header = LinearLayout(themedCtx).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(0, 0, 0, dp(14))
+            setPadding(0, 0, 0, dp(12))
         }
         val titleTv = TextView(themedCtx).apply {
             text = "clipSYNC Hub"
             typeface = displayFont
             setTextColor(Color.parseColor("#F8FAFC"))
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 19f)
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+                .apply { marginEnd = dp(8) }
         }
         val statusPill = TextView(themedCtx).apply {
             text = when {
-                ClipSyncService.isConnected -> "LIVE"
-                isActive -> "ON"
+                isActive -> snap.netBadge
                 prefs.deepFreezeActive -> "FROZEN"
                 else -> "OFF"
             }
@@ -100,7 +188,7 @@ class ClipPowerTileService : TileService() {
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f)
             setTextColor(
                 when {
-                    ClipSyncService.isConnected -> Color.parseColor("#34D399")
+                    isActive && (snap.lanIds.isNotEmpty() || ClipSyncService.isConnected) -> Color.parseColor("#34D399")
                     isActive -> Color.parseColor("#22D3EE")
                     else -> Color.parseColor("#94A3B8")
                 }
@@ -115,6 +203,47 @@ class ClipPowerTileService : TileService() {
         header.addView(titleTv)
         header.addView(statusPill)
         root.addView(header)
+
+        // Live Connection Info Card (Devices + Network Route)
+        if (isActive) {
+            val infoCard = LinearLayout(themedCtx).apply {
+                orientation = LinearLayout.VERTICAL
+                background = GradientDrawable().apply {
+                    setColor(Color.parseColor("#0D1524"))
+                    setStroke(dp(1), Color.parseColor("#25364E"))
+                    cornerRadius = dp(14).toFloat()
+                }
+                setPadding(dp(12), dp(9), dp(12), dp(9))
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply { bottomMargin = dp(10) }
+            }
+            val devicesLine = if (snap.peers.isNotEmpty()) {
+                "Connected: " + snap.peers.joinToString(", ") { d ->
+                    val tag = if (d.deviceId in snap.lanIds) "LAN" else "Cloud"
+                    "${d.name} ($tag)"
+                }
+            } else {
+                "Connected: Waiting for other devices..."
+            }
+            infoCard.addView(TextView(themedCtx).apply {
+                text = devicesLine
+                typeface = bodyFont
+                setTextColor(Color.parseColor("#E2E8F0"))
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+                maxLines = 2
+                ellipsize = TextUtils.TruncateAt.END
+            })
+            infoCard.addView(TextView(themedCtx).apply {
+                text = "Network: ${snap.netLabel}"
+                typeface = Typeface.MONOSPACE
+                setTextColor(if (snap.lanIds.isNotEmpty()) Color.parseColor("#34D399") else Color.parseColor("#38BDF8"))
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+                setPadding(0, dp(3), 0, 0)
+            })
+            root.addView(infoCard)
+        }
 
         // Helper for sleek switch row cards
         fun makeSwitchRow(
@@ -162,11 +291,11 @@ class ClipPowerTileService : TileService() {
             return row
         }
 
-        // 1. Master On / Off (Deep Freeze 0% CPU)
+        // 1. Master On / Off (Deep Freeze)
         root.addView(
             makeSwitchRow(
                 label = "Master Power",
-                subtitle = if (isActive) "Running • Tap OFF to freeze (0% CPU)" else "Frozen (0% CPU) • Tap ON to resume",
+                subtitle = if (isActive) "Running • Tap OFF to freeze" else "Frozen • Tap ON to resume",
                 checked = isActive
             ) { turnOn ->
                 if (turnOn) {
@@ -265,6 +394,43 @@ class ClipPowerTileService : TileService() {
         })
         root.addView(btnRow)
 
+        // 4b. Clear Gboard Clipboard (keeps Gboard Pinned Clips 100% safe, root)
+        val clearGboardBtn = TextView(themedCtx).apply {
+            text = "Clear Gboard (Keep Pins)"
+            typeface = displayFont
+            gravity = Gravity.CENTER
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
+            setTextColor(Color.parseColor("#7DD3FC"))
+            background = GradientDrawable().apply {
+                setColor(Color.parseColor("#0F1826"))
+                setStroke(dp(1), Color.parseColor("#2A415C"))
+                cornerRadius = dp(14).toFloat()
+            }
+            setPadding(dp(10), dp(11), dp(10), dp(11))
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(8) }
+            setOnClickListener {
+                dialog.dismiss()
+                val appCtx = applicationContext
+                Thread {
+                    val res = RootHelper.clearGboardClipboardKeepPinned(appCtx)
+                    Handler(Looper.getMainLooper()).post {
+                        if (res.ok) {
+                            try {
+                                val cm = appCtx.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                cm.clearPrimaryClip()
+                            } catch (_: Exception) {
+                            }
+                        }
+                        Toast.makeText(appCtx, res.message, Toast.LENGTH_SHORT).show()
+                    }
+                }.start()
+            }
+        }
+        root.addView(clearGboardBtn)
+
         // 5. Quick-Copy Last 3 Text Clips / Pinned Snippets
         val quickItems = linkedMapOf<String, Boolean>() // text -> isPin
         for (p in prefs.getPinned().take(2)) {
@@ -347,7 +513,12 @@ class ClipPowerTileService : TileService() {
         }
         root.addView(openAppTv)
 
-        dialog.setContentView(root)
+        val scroll = ScrollView(themedCtx).apply {
+            isVerticalScrollBarEnabled = false
+            overScrollMode = ScrollView.OVER_SCROLL_IF_CONTENT_SCROLLS
+            addView(root)
+        }
+        dialog.setContentView(scroll)
         try {
             showDialog(dialog)
         } catch (_: Exception) {
@@ -355,9 +526,10 @@ class ClipPowerTileService : TileService() {
     }
 
     private fun performDeepFreeze(prefs: Prefs) {
+        tileHandler.removeCallbacks(tileTicker)
         prefs.setServicePowerState(enabled = false, frozen = true)
         ClipSyncService.cancelKeepalive(this)
-        updateTileUi(active = false, subtitleText = "Frozen (0% CPU)")
+        updateTileUi(active = false, subtitleText = "Frozen")
         try {
             stopService(Intent(this, ClipSyncService::class.java))
         } catch (_: Exception) {
@@ -396,12 +568,21 @@ class ClipPowerTileService : TileService() {
     private fun refreshTile() {
         val prefs = Prefs(this)
         val active = ClipSyncService.isRunning && prefs.serviceEnabled && !prefs.deepFreezeActive
-        val sub = when {
-            active && prefs.receiveOnly -> "Receive-Only"
-            active && ClipSyncService.isConnected -> "Live Hub"
-            active -> "Connecting..."
-            prefs.deepFreezeActive -> "Frozen (0% CPU)"
-            else -> "Off"
+        val sub = if (active) {
+            val snap = buildConnSnapshot(prefs)
+            when (tileTickStep % 3) {
+                0 -> when {
+                    prefs.receiveOnly -> "Receive-Only"
+                    ClipSyncService.isConnected || snap.lanIds.isNotEmpty() -> "Live Hub"
+                    else -> "Connecting..."
+                }
+                1 -> snap.peerCountLabel
+                else -> snap.netLabel
+            }
+        } else if (prefs.deepFreezeActive) {
+            "Frozen"
+        } else {
+            "Off"
         }
         updateTileUi(active, sub)
     }
