@@ -16,6 +16,8 @@ data class ClipEnvelope(
         const val TYPE_NOTE = "note"
         const val TYPE_CMD_RING = "cmd_ring"
         const val TYPE_CMD_SNAP = "cmd_snap"
+        const val TYPE_CMD_PULL_CLIP = "cmd_pull_clip"
+        const val TYPE_CMD_TYPE_TEXT = "cmd_type_text"
 
         fun encode(env: ClipEnvelope): String {
             return JSONObject().apply {

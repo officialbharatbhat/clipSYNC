@@ -36,8 +36,9 @@ object RootHelper {
                 output = "Root not granted for this process. If you just enabled SU in KernelSU/Magisk, force-stop & reopen clipSYNC."
             )
         }
-        val svcName = "$packageName/$packageName.ClipAccessibilityService"
         val notifListener = "$packageName/$packageName.ClipNotificationListener"
+        // Root-only zero-lag setup: do NOT enable Accessibility on rooted devices
+        // (su logcat + su input text cover 100% of auto-copy & direct inject with zero InputDispatcher lag).
         val script = """
             pm grant $packageName android.permission.READ_LOGS 2>&1 || true
             pm grant $packageName android.permission.READ_MEDIA_IMAGES 2>&1 || true
@@ -46,12 +47,14 @@ object RootHelper {
             dumpsys deviceidle whitelist +$packageName 2>&1 || true
             cmd notification allow_listener $notifListener 2>&1 || true
             CUR=$(settings get secure enabled_accessibility_services)
-            if [ "${'$'}CUR" = "null" ] || [ -z "${'$'}CUR" ]; then
-                settings put secure enabled_accessibility_services "$svcName"
-            elif ! echo "${'$'}CUR" | grep -q "$packageName"; then
-                settings put secure enabled_accessibility_services "${'$'}CUR:$svcName"
+            if [ "${'$'}CUR" != "null" ] && [ -n "${'$'}CUR" ] && echo "${'$'}CUR" | grep -q "$packageName"; then
+                NEW=$(echo "${'$'}CUR" | tr ':' '\n' | grep -v "$packageName" | paste -sd ':' -)
+                if [ -z "${'$'}NEW" ]; then
+                    settings put secure enabled_accessibility_services ""
+                else
+                    settings put secure enabled_accessibility_services "${'$'}NEW"
+                fi
             fi
-            settings put secure accessibility_enabled 1
             echo "CLIPSYNC_ROOT_OK"
             exit 0
         """.trimIndent()
@@ -76,11 +79,48 @@ object RootHelper {
         }
     }
 
+    fun setNotificationListenerEnabled(packageName: String, enabled: Boolean): Boolean {
+        val action = if (enabled) "allow_listener" else "disallow_listener"
+        val comp = "$packageName/$packageName.ClipNotificationListener"
+        return runQuickRoot("cmd notification $action $comp 2>/dev/null || true")
+    }
+
+    fun disableSelfAccessibility(packageName: String): Boolean {
+        val cmd = """
+            CUR=$(settings get secure enabled_accessibility_services)
+            if [ "${'$'}CUR" != "null" ] && [ -n "${'$'}CUR" ] && echo "${'$'}CUR" | grep -q "$packageName"; then
+                NEW=$(echo "${'$'}CUR" | tr ':' '\n' | grep -v "$packageName" | paste -sd ':' -)
+                settings put secure enabled_accessibility_services "${'$'}NEW"
+            fi
+        """.trimIndent()
+        return runQuickRoot(cmd)
+    }
+
+    fun deleteFileAsRoot(path: String): Boolean {
+        val clean = path.trim()
+        if (!(clean.startsWith("/storage/") || clean.startsWith("/sdcard/"))) return false
+        val escaped = clean.replace("'", "'\\''")
+        return runQuickRoot("rm -f '$escaped' 2>/dev/null || true")
+    }
+
+    fun killOrphanWatchers(): Boolean {
+        return runQuickRoot("pkill -f 'ClipboardService:E' 2>/dev/null || true")
+    }
+
+    private fun runQuickRoot(cmd: String): Boolean {
+        return try {
+            val proc = ProcessBuilder("su", "-c", cmd).redirectErrorStream(true).start()
+            proc.inputStream.use { it.readBytes() }
+            proc.waitFor(3, TimeUnit.SECONDS)
+        } catch (_: Exception) {
+            false
+        }
+    }
+
     fun injectText(text: String): Boolean {
         val clean = text.replace("\n", " ").trim().take(180)
         if (clean.isEmpty()) return false
         val escaped = clean
-            .replace("\\", "\\\\")
             .replace("'", "'\\''")
             .replace(" ", "%s")
         return try {

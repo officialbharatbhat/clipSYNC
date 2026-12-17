@@ -28,6 +28,9 @@ import android.util.TypedValue
 import android.view.Gravity
 import android.view.View
 import android.widget.EditText
+import android.widget.HorizontalScrollView
+import android.provider.MediaStore
+import android.content.ContentValues
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
@@ -59,6 +62,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var tvPermStatus: TextView
     private lateinit var viewStatusDot: View
     private lateinit var swService: MaterialSwitch
+    private lateinit var swReceiveOnly: MaterialSwitch
     private lateinit var swAutoCapture: MaterialSwitch
     private lateinit var swPopup: MaterialSwitch
     private lateinit var btnGhostToggle: MaterialButton
@@ -71,14 +75,49 @@ class MainActivity : AppCompatActivity() {
     private lateinit var etSecret: TextInputEditText
     private lateinit var sectionPinned: LinearLayout
     private lateinit var llPinned: LinearLayout
+    private lateinit var llFilterChips: LinearLayout
     private lateinit var llHistory: LinearLayout
     private lateinit var llOnlineDevices: LinearLayout
+    private lateinit var tgRole: MaterialButtonToggleGroup
+    private lateinit var tgMode: MaterialButtonToggleGroup
+    private lateinit var swAutoBoot: MaterialSwitch
+    private lateinit var swAutoCopy: MaterialSwitch
+    private lateinit var swNotif: MaterialSwitch
+    private lateinit var swCleanUrls: MaterialSwitch
+    private lateinit var swSkipSensitive: MaterialSwitch
+    private lateinit var swAutoClean: MaterialSwitch
+    private lateinit var swAutoSaveImg: MaterialSwitch
+    private lateinit var swAutoSyncShot: MaterialSwitch
+    private lateinit var swLanTurbo: MaterialSwitch
+    private lateinit var swAutoForwardOtp: MaterialSwitch
+    private lateinit var swAutoTypeOtp: MaterialSwitch
+    private lateinit var swAutoGhostOtp: MaterialSwitch
+    private lateinit var swAutoHandoff: MaterialSwitch
+    private lateinit var swAutoDeleteSs: MaterialSwitch
+    private lateinit var swQuiet: MaterialSwitch
+    private lateinit var btnExpiry: MaterialButton
+    private lateinit var btnMergeMode: MaterialButton
+    private lateinit var cardMergeBar: MaterialCardView
+    private lateinit var tvMergeStatus: TextView
+    private lateinit var btnMergeSep: MaterialButton
     private var suppressSwitch = false
     private var searchQuery = ""
+    private var activeFilter = "ALL"
+    private var mergeMode = false
+    private var mergeSepIndex = 0
+    private val selectedMergeClips = mutableListOf<Pair<String, String>>()
 
     private val notifPermLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) { }
+
+    private val restoreJsonLauncher = registerForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            importBackupJsonFromUri(uri)
+        }
+    }
 
     private val stateReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
@@ -133,25 +172,33 @@ class MainActivity : AppCompatActivity() {
         etRoomId = findViewById(R.id.etRoomId)
         etSecret = findViewById(R.id.etSecret)
         sectionPinned = findViewById(R.id.sectionPinned)
+        llFilterChips = findViewById(R.id.llFilterChips)
         llPinned = findViewById(R.id.llPinned)
         llHistory = findViewById(R.id.llHistory)
         llOnlineDevices = findViewById(R.id.llOnlineDevices)
 
-        val tgRole = findViewById<MaterialButtonToggleGroup>(R.id.tgRole)
-        val tgMode = findViewById<MaterialButtonToggleGroup>(R.id.tgMode)
-        val swAutoBoot = findViewById<MaterialSwitch>(R.id.swAutoBoot)
-        val swAutoCopy = findViewById<MaterialSwitch>(R.id.swAutoCopy)
-        val swNotif = findViewById<MaterialSwitch>(R.id.swNotif)
-        val swCleanUrls = findViewById<MaterialSwitch>(R.id.swCleanUrls)
-        val swSkipSensitive = findViewById<MaterialSwitch>(R.id.swSkipSensitive)
-        val swAutoClean = findViewById<MaterialSwitch>(R.id.swAutoClean)
-        val swAutoSaveImg = findViewById<MaterialSwitch>(R.id.swAutoSaveImg)
-        val swAutoSyncShot = findViewById<MaterialSwitch>(R.id.swAutoSyncShot)
-        val swLanTurbo = findViewById<MaterialSwitch>(R.id.swLanTurbo)
-        val swAutoForwardOtp = findViewById<MaterialSwitch>(R.id.swAutoForwardOtp)
-        val swAutoTypeOtp = findViewById<MaterialSwitch>(R.id.swAutoTypeOtp)
-        val swAutoGhostOtp = findViewById<MaterialSwitch>(R.id.swAutoGhostOtp)
-        val swAutoHandoff = findViewById<MaterialSwitch>(R.id.swAutoHandoff)
+        tgRole = findViewById(R.id.tgRole)
+        tgMode = findViewById(R.id.tgMode)
+        swAutoBoot = findViewById(R.id.swAutoBoot)
+        swAutoCopy = findViewById(R.id.swAutoCopy)
+        swNotif = findViewById(R.id.swNotif)
+        swCleanUrls = findViewById(R.id.swCleanUrls)
+        swSkipSensitive = findViewById(R.id.swSkipSensitive)
+        swAutoClean = findViewById(R.id.swAutoClean)
+        swAutoSaveImg = findViewById(R.id.swAutoSaveImg)
+        swAutoSyncShot = findViewById(R.id.swAutoSyncShot)
+        swLanTurbo = findViewById(R.id.swLanTurbo)
+        swAutoForwardOtp = findViewById(R.id.swAutoForwardOtp)
+        swAutoTypeOtp = findViewById(R.id.swAutoTypeOtp)
+        swAutoGhostOtp = findViewById(R.id.swAutoGhostOtp)
+        swAutoHandoff = findViewById(R.id.swAutoHandoff)
+        swAutoDeleteSs = findViewById(R.id.swAutoDeleteScreenshots)
+        swQuiet = findViewById(R.id.swQuietHours)
+        btnExpiry = findViewById(R.id.btnHistoryExpiry)
+        btnMergeMode = findViewById(R.id.btnMergeMode)
+        cardMergeBar = findViewById(R.id.cardMergeBar)
+        tvMergeStatus = findViewById(R.id.tvMergeStatus)
+        btnMergeSep = findViewById(R.id.btnMergeSep)
         val etSearch = findViewById<TextInputEditText>(R.id.etSearch)
         etSearch.addTextChangedListener(object : TextWatcher {
             override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
@@ -203,7 +250,7 @@ class MainActivity : AppCompatActivity() {
             notifPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
         }
 
-        if (prefs.isConfigured() && prefs.serviceEnabled && !ClipSyncService.isRunning) {
+        if (prefs.isConfigured() && prefs.serviceEnabled && !prefs.deepFreezeActive && !ClipSyncService.isRunning) {
             ClipSyncService.start(this)
         }
 
@@ -219,7 +266,14 @@ class MainActivity : AppCompatActivity() {
                     suppressSwitch = false
                     return@setOnCheckedChangeListener
                 }
+                prefs.setServicePowerState(enabled = true, frozen = false)
                 ClipSyncService.start(this)
+                val appCtx = applicationContext
+                val pkg = packageName
+                Thread {
+                    RootHelper.setNotificationListenerEnabled(pkg, true)
+                    ClipNotificationListener.rebindIfPossible(appCtx)
+                }.start()
             } else {
                 ClipSyncService.stop(this)
             }
@@ -284,6 +338,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         tgRole.addOnButtonCheckedListener { _, checkedId, isChecked ->
+            if (suppressSwitch) return@addOnButtonCheckedListener
             if (isChecked) {
                 prefs.deviceRole = if (checkedId == R.id.btnRolePrimary) Prefs.ROLE_PRIMARY else Prefs.ROLE_SECONDARY
                 ClipSyncService.refreshNotification(this)
@@ -292,20 +347,36 @@ class MainActivity : AppCompatActivity() {
         }
 
         tgMode.addOnButtonCheckedListener { _, checkedId, isChecked ->
+            if (suppressSwitch) return@addOnButtonCheckedListener
             if (isChecked) {
                 prefs.syncMode = if (checkedId == R.id.btnModeHub) Prefs.MODE_HUB else Prefs.MODE_ALL
                 refreshUiState()
             }
         }
 
-        swAutoBoot.setOnCheckedChangeListener { _, v -> prefs.autoStartOnBoot = v }
-        swAutoCopy.setOnCheckedChangeListener { _, v -> prefs.autoCopy = v }
-        swNotif.setOnCheckedChangeListener { _, v -> prefs.showNotification = v }
-        swCleanUrls.setOnCheckedChangeListener { _, v -> prefs.cleanUrls = v }
-        swSkipSensitive.setOnCheckedChangeListener { _, v -> prefs.skipSensitive = v }
-        swAutoClean.setOnCheckedChangeListener { _, v -> prefs.autoCleanCloud = v }
-        swAutoSaveImg.setOnCheckedChangeListener { _, v -> prefs.autoSaveImages = v }
+        swReceiveOnly = findViewById(R.id.swReceiveOnly)
+        swReceiveOnly.isChecked = prefs.receiveOnly
+        swReceiveOnly.setOnCheckedChangeListener { _, checked ->
+            if (suppressSwitch) return@setOnCheckedChangeListener
+            prefs.receiveOnly = checked
+            ClipSyncService.refreshNotification(this)
+            refreshUiState()
+            Toast.makeText(
+                this,
+                if (checked) "Receive-Only ON (no auto-send from this device)" else "Receive-Only OFF (2-way sync)",
+                Toast.LENGTH_SHORT
+            ).show()
+        }
+
+        swAutoBoot.setOnCheckedChangeListener { _, v -> if (!suppressSwitch) prefs.autoStartOnBoot = v }
+        swAutoCopy.setOnCheckedChangeListener { _, v -> if (!suppressSwitch) prefs.autoCopy = v }
+        swNotif.setOnCheckedChangeListener { _, v -> if (!suppressSwitch) prefs.showNotification = v }
+        swCleanUrls.setOnCheckedChangeListener { _, v -> if (!suppressSwitch) prefs.cleanUrls = v }
+        swSkipSensitive.setOnCheckedChangeListener { _, v -> if (!suppressSwitch) prefs.skipSensitive = v }
+        swAutoClean.setOnCheckedChangeListener { _, v -> if (!suppressSwitch) prefs.autoCleanCloud = v }
+        swAutoSaveImg.setOnCheckedChangeListener { _, v -> if (!suppressSwitch) prefs.autoSaveImages = v }
         swAutoSyncShot.setOnCheckedChangeListener { _, v ->
+            if (suppressSwitch) return@setOnCheckedChangeListener
             prefs.autoSyncScreenshots = v
             if (v && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
                 ContextCompat.checkSelfPermission(this, Manifest.permission.READ_MEDIA_IMAGES) != PackageManager.PERMISSION_GRANTED
@@ -315,6 +386,7 @@ class MainActivity : AppCompatActivity() {
             ClipSyncService.refreshNotification(this)
         }
         swLanTurbo.setOnCheckedChangeListener { _, v ->
+            if (suppressSwitch) return@setOnCheckedChangeListener
             prefs.lanTurbo = v
             ClipSyncService.refreshNotification(this)
         }
@@ -330,6 +402,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         swAutoForwardOtp.setOnCheckedChangeListener { _, v ->
+            if (suppressSwitch) return@setOnCheckedChangeListener
             prefs.autoForwardOtp = v
             if (v && !ClipNotificationListener.isListenerConnected) {
                 try {
@@ -339,9 +412,9 @@ class MainActivity : AppCompatActivity() {
                 }
             }
         }
-        swAutoTypeOtp.setOnCheckedChangeListener { _, v -> prefs.autoTypeOtp = v }
-        swAutoGhostOtp.setOnCheckedChangeListener { _, v -> prefs.autoGhostOtp = v }
-        swAutoHandoff.setOnCheckedChangeListener { _, v -> prefs.autoHandoffLinks = v }
+        swAutoTypeOtp.setOnCheckedChangeListener { _, v -> if (!suppressSwitch) prefs.autoTypeOtp = v }
+        swAutoGhostOtp.setOnCheckedChangeListener { _, v -> if (!suppressSwitch) prefs.autoGhostOtp = v }
+        swAutoHandoff.setOnCheckedChangeListener { _, v -> if (!suppressSwitch) prefs.autoHandoffLinks = v }
 
         findViewById<MaterialButton>(R.id.btnNotifChannels).setOnClickListener {
             val i = Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
@@ -351,22 +424,234 @@ class MainActivity : AppCompatActivity() {
         }
 
         findViewById<MaterialButton>(R.id.btnBlockedApps).setOnClickListener {
+            val presets = listOf(
+                "Password Managers" to "keepass,bitwarden,1password,proton.pass",
+                "Banking & UPI" to "phonepe,gpay,paytm,cred,bhim,sbi,hdfc,icici,axis",
+                "Games (BGMI/COD)" to "pubg,bgmi,codm,freefire",
+                "Browsers" to "chrome,firefox,brave,kiwi"
+            )
+            val container = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(dp(20), dp(12), dp(20), dp(8))
+            }
             val input = EditText(this).apply {
                 setText(prefs.blockedApps)
                 hint = "keepass,bitwarden,phonepe,gpay"
                 setSingleLine(false)
-                setPadding(48, 32, 48, 24)
             }
+            val presetScroll = HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false }
+            val presetRow = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                setPadding(0, 0, 0, dp(10))
+            }
+            for ((label, kw) in presets) {
+                val b = MaterialButton(this, null, com.google.android.material.R.attr.materialButtonOutlinedStyle).apply {
+                    text = "+ $label"
+                    textSize = 11.5f
+                    layoutParams = LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.WRAP_CONTENT,
+                        LinearLayout.LayoutParams.WRAP_CONTENT
+                    ).apply { marginEnd = dp(6) }
+                    setOnClickListener {
+                        val existing = input.text.toString().split(",").map { it.trim() }.filter { it.isNotEmpty() }.toMutableSet()
+                        kw.split(",").forEach { existing.add(it) }
+                        input.setText(existing.joinToString(","))
+                    }
+                }
+                presetRow.addView(b)
+            }
+            presetScroll.addView(presetRow)
+            container.addView(presetScroll)
+            container.addView(input)
+
             AlertDialog.Builder(this)
-                .setTitle("Auto-Capture Blocked Apps")
-                .setMessage("Comma-separated app/package keywords to skip during hands-free capture:")
-                .setView(input)
+                .setTitle("Blocked Apps (1-Tap Presets)")
+                .setMessage("Tap presets to add or edit keywords:")
+                .setView(container)
                 .setPositiveButton("Save") { _, _ ->
-                    prefs.blockedApps = input.text?.toString().orEmpty()
+                    prefs.blockedApps = input.text?.toString().orEmpty().trim()
                     Toast.makeText(this, "Blocked apps updated", Toast.LENGTH_SHORT).show()
                 }
                 .setNegativeButton("Cancel", null)
                 .show()
+        }
+
+        // === v3.0 Wiring: Pairing Bundle, Stats, Auto-Delete, Quiet Hours, Expiry & Export ===
+        findViewById<MaterialButton>(R.id.btnExportPair).setOnClickListener {
+            saveInputs()
+            if (!prefs.isConfigured()) {
+                Toast.makeText(this, "Set URL & API Key first", Toast.LENGTH_SHORT).show()
+                return@setOnClickListener
+            }
+            val bundle = prefs.exportPairingBundle()
+            val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+            ClipSyncService.markLocallyApplied(bundle)
+            cm.setPrimaryClip(ClipData.newPlainText("clipSYNC Pairing", bundle))
+            Toast.makeText(this, "Pairing bundle copied! Paste on other phone", Toast.LENGTH_LONG).show()
+        }
+
+        findViewById<MaterialButton>(R.id.btnImportPair).setOnClickListener {
+            val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+            val clipText = cm.primaryClip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.coerceToText(this)?.toString().orEmpty().trim()
+            if ((clipText.startsWith("CLIPSYNC_PAIR:") || clipText.startsWith("clipsync://")) && prefs.importPairingBundle(clipText)) {
+                etUrl.setText(prefs.supabaseUrl)
+                etApiKey.setText(prefs.supabaseKey)
+                etRoomId.setText(prefs.roomId)
+                etSecret.setText(prefs.secretKey)
+                ClipSyncService.start(this)
+                refreshUiState()
+                Toast.makeText(this, "Paired & Connected!", Toast.LENGTH_LONG).show()
+            } else {
+                val box = EditText(this).apply {
+                    hint = "Paste CLIPSYNC_PAIR:... string"
+                    setPadding(dp(20), dp(14), dp(20), dp(14))
+                }
+                AlertDialog.Builder(this)
+                    .setTitle("Paste Pairing Bundle")
+                    .setView(box)
+                    .setPositiveButton("Import") { _, _ ->
+                        if (prefs.importPairingBundle(box.text.toString())) {
+                            etUrl.setText(prefs.supabaseUrl)
+                            etApiKey.setText(prefs.supabaseKey)
+                            etRoomId.setText(prefs.roomId)
+                            etSecret.setText(prefs.secretKey)
+                            ClipSyncService.start(this)
+                            refreshUiState()
+                            Toast.makeText(this, "Paired & Connected!", Toast.LENGTH_LONG).show()
+                        } else {
+                            Toast.makeText(this, "Invalid pairing bundle", Toast.LENGTH_SHORT).show()
+                        }
+                    }
+                    .setNegativeButton("Cancel", null)
+                    .show()
+            }
+        }
+
+        findViewById<MaterialButton>(R.id.btnShowPairQr).setOnClickListener {
+            saveInputs()
+            if (!prefs.isConfigured()) {
+                Toast.makeText(this, "Set URL & API Key first", Toast.LENGTH_SHORT).show()
+                return@setOnClickListener
+            }
+            val bundle = prefs.exportPairingBundle()
+            val bmp = QrCodeGenerator.generateBitmap(bundle, dp(260))
+            if (bmp == null) {
+                Toast.makeText(this, "Pairing string too large for QR", Toast.LENGTH_SHORT).show()
+                return@setOnClickListener
+            }
+            val iv = ImageView(this).apply {
+                setImageBitmap(bmp)
+                adjustViewBounds = true
+                setPadding(dp(20), dp(16), dp(20), dp(8))
+            }
+            AlertDialog.Builder(this)
+                .setTitle("Scan to Pair (${prefs.roomId})")
+                .setMessage("Scan with another phone or copy the bundle below.")
+                .setView(iv)
+                .setPositiveButton("Copy Code") { _, _ ->
+                    val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                    ClipSyncService.markLocallyApplied(bundle)
+                    cm.setPrimaryClip(ClipData.newPlainText("clipSYNC Pairing", bundle))
+                    Toast.makeText(this, "Pairing bundle copied!", Toast.LENGTH_SHORT).show()
+                }
+                .setNegativeButton("Close", null)
+                .show()
+        }
+
+        findViewById<TextView>(R.id.tvSyncStats).setOnClickListener {
+            AlertDialog.Builder(this)
+                .setTitle("Reset Sync Stats?")
+                .setMessage("Reset LAN & Cloud sync counters to zero?")
+                .setPositiveButton("Reset") { _, _ ->
+                    prefs.resetSyncStats()
+                    refreshUiState()
+                }
+                .setNegativeButton("Cancel", null)
+                .show()
+        }
+
+        swAutoDeleteSs.isChecked = prefs.autoDeleteScreenshots
+        swAutoDeleteSs.setOnCheckedChangeListener { _, v -> if (!suppressSwitch) prefs.autoDeleteScreenshots = v }
+
+        swQuiet.isChecked = prefs.quietHoursEnabled
+        updateQuietLabel()
+        swQuiet.setOnCheckedChangeListener { _, v -> if (!suppressSwitch) prefs.quietHoursEnabled = v }
+        swQuiet.setOnLongClickListener {
+            val box = EditText(this).apply {
+                setText("${prefs.quietStartHour}-${prefs.quietEndHour}")
+                hint = "23-7"
+                setPadding(dp(20), dp(14), dp(20), dp(14))
+            }
+            AlertDialog.Builder(this)
+                .setTitle("Quiet Hours (24h Start-End)")
+                .setView(box)
+                .setPositiveButton("Save") { _, _ ->
+                    val parts = box.text.toString().split("-").mapNotNull { it.trim().toIntOrNull() }
+                    if (parts.size == 2) {
+                        prefs.quietStartHour = parts[0]
+                        prefs.quietEndHour = parts[1]
+                        updateQuietLabel()
+                    }
+                }
+                .setNegativeButton("Cancel", null)
+                .show()
+            true
+        }
+
+        updateExpiryLabel()
+        btnExpiry.setOnClickListener {
+            prefs.historyExpiryHours = when (prefs.historyExpiryHours) {
+                0 -> 24
+                24 -> 168
+                else -> 0
+            }
+            updateExpiryLabel()
+            renderLists()
+        }
+
+        findViewById<MaterialButton>(R.id.btnExportHistory).setOnClickListener {
+            exportHistoryToDownloads()
+        }
+
+        findViewById<MaterialButton>(R.id.btnBackupJson).setOnClickListener {
+            exportBackupJsonToDownloads()
+        }
+
+        findViewById<MaterialButton>(R.id.btnRestoreJson).setOnClickListener {
+            try {
+                restoreJsonLauncher.launch(arrayOf("application/json", "text/plain", "*/*"))
+            } catch (e: Exception) {
+                Toast.makeText(this, "File picker unavailable: ${e.message}", Toast.LENGTH_SHORT).show()
+            }
+        }
+
+        findViewById<MaterialButton>(R.id.btnAddPin).setOnClickListener {
+            showAddPinDialog()
+        }
+
+        btnMergeMode.setOnClickListener {
+            mergeMode = !mergeMode
+            selectedMergeClips.clear()
+            renderLists()
+        }
+
+        btnMergeSep.setOnClickListener {
+            mergeSepIndex = (mergeSepIndex + 1) % 3
+            updateMergeBarUi()
+        }
+
+        findViewById<MaterialButton>(R.id.btnMergeCopy).setOnClickListener {
+            executeMerge(sendToDevices = false)
+        }
+
+        findViewById<MaterialButton>(R.id.btnMergeSend).setOnClickListener {
+            executeMerge(sendToDevices = true)
+        }
+
+        findViewById<MaterialButton>(R.id.btnMergeCancel).setOnClickListener {
+            mergeMode = false
+            selectedMergeClips.clear()
+            renderLists()
         }
 
         findViewById<MaterialButton>(R.id.btnPanicWipe).setOnClickListener {
@@ -374,6 +659,8 @@ class MainActivity : AppCompatActivity() {
                 .setTitle("Panic Wipe")
                 .setMessage("Clear all local history, pinned snippets, clipboard, and delete all clips in this cloud room?")
                 .setPositiveButton("Wipe Now") { _, _ ->
+                    mergeMode = false
+                    selectedMergeClips.clear()
                     ClipSyncService.panicWipe(this)
                 }
                 .setNegativeButton("Cancel", null)
@@ -470,39 +757,12 @@ class MainActivity : AppCompatActivity() {
             Toast.makeText(this, "Saved & connecting...", Toast.LENGTH_SHORT).show()
         }
 
-        findViewById<MaterialButton>(R.id.btnCopyPair).setOnClickListener {
-            saveInputs()
-            if (!prefs.isConfigured()) {
-                Toast.makeText(this, "Save valid config first", Toast.LENGTH_SHORT).show()
-                return@setOnClickListener
-            }
-            val code = prefs.exportPairingCode()
-            val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-            ClipSyncService.markLocallyApplied(code)
-            cm.setPrimaryClip(ClipData.newPlainText("clipSYNC Pair", code))
-            Toast.makeText(this, "Pairing code copied!", Toast.LENGTH_SHORT).show()
-        }
-
-        findViewById<MaterialButton>(R.id.btnPastePair).setOnClickListener {
-            val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-            val raw = cm.primaryClip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.coerceToText(this)?.toString().orEmpty()
-            if (prefs.importPairingCode(raw)) {
-                etDeviceName.setText(prefs.deviceName)
-        etScratchpad.setText(prefs.scratchpadText)
-        etUrl.setText(prefs.supabaseUrl)
-                etApiKey.setText(prefs.supabaseKey)
-                etRoomId.setText(prefs.roomId)
-                etSecret.setText(prefs.secretKey)
-                ClipSyncService.start(this)
-                bottomNav.selectedItemId = R.id.nav_sync
-                Toast.makeText(this, "Paired & connected!", Toast.LENGTH_SHORT).show()
-            } else {
-                Toast.makeText(this, "No valid pairing code in clipboard", Toast.LENGTH_SHORT).show()
-            }
-        }
-
         findViewById<MaterialButton>(R.id.btnClearHistory).setOnClickListener {
             prefs.clearHistory()
+            if (mergeMode) {
+                mergeMode = false
+                selectedMergeClips.clear()
+            }
             renderLists()
         }
     }
@@ -587,7 +847,7 @@ class MainActivity : AppCompatActivity() {
         btnGhostToggle.text = if (prefs.ghostMode) "Ghost: 30s" else "Ghost: OFF"
 
         val (pillLabel, dotColor) = when {
-            ClipSyncService.isConnected -> "Live" to Color.parseColor("#2E7D32")
+            ClipSyncService.isConnected -> "Live" to Color.parseColor("#10B981")
             ClipSyncService.isRunning -> "Syncing" to Color.parseColor("#EF6C00")
             else -> "Paused" to Color.parseColor("#757575")
         }
@@ -602,6 +862,7 @@ class MainActivity : AppCompatActivity() {
 
         suppressSwitch = true
         swService.isChecked = ClipSyncService.isRunning
+        swReceiveOnly.isChecked = prefs.receiveOnly
         swPopup.isChecked = prefs.showPopup && Settings.canDrawOverlays(this)
         val a11yOn = isAccessibilityEnabled()
         val logsOn = hasReadLogsPermission() || ClipSyncService.isRootWatcherActive
@@ -613,6 +874,7 @@ class MainActivity : AppCompatActivity() {
         if (!etScratchpad.hasFocus() && etScratchpad.text?.toString() != prefs.scratchpadText) {
             etScratchpad.setText(prefs.scratchpadText)
         }
+        findViewById<TextView>(R.id.tvSyncStats)?.text = "Stats: ${prefs.lanSyncCount} LAN (${prefs.lanSavedKb} KB saved) • ${prefs.cloudSyncCount} Cloud"
         renderOnlineDevices()
         renderLists()
     }
@@ -710,9 +972,12 @@ class MainActivity : AppCompatActivity() {
             box.addView(tv)
 
             if (!isMe) {
+                val actionScroll = HorizontalScrollView(this).apply {
+                    isHorizontalScrollBarEnabled = false
+                    setPadding(0, dp(8), 0, 0)
+                }
                 val actions = LinearLayout(this).apply {
                     orientation = LinearLayout.HORIZONTAL
-                    setPadding(0, dp(8), 0, 0)
                 }
                 fun makeActionChip(label: String, onClick: () -> Unit): TextView {
                     return TextView(this).apply {
@@ -740,7 +1005,33 @@ class MainActivity : AppCompatActivity() {
                     ClipSyncService.requestRemoteSnap(this, d.deviceId)
                     Toast.makeText(this, "Requesting screenshot from ${d.name}...", Toast.LENGTH_SHORT).show()
                 })
-                box.addView(actions)
+                actions.addView(makeActionChip("Grab Clip") {
+                    ClipSyncService.requestPullClip(this, d.deviceId)
+                    Toast.makeText(this, "Grabbing clipboard from ${d.name}...", Toast.LENGTH_SHORT).show()
+                })
+                actions.addView(makeActionChip("Type Clip") {
+                    val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                    val prefill = cm.primaryClip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.coerceToText(this)?.toString()?.trim().orEmpty()
+                    val boxInput = EditText(this).apply {
+                        setText(prefill)
+                        hint = "Text or command to type on ${d.name}"
+                        setPadding(dp(20), dp(14), dp(20), dp(14))
+                    }
+                    AlertDialog.Builder(this)
+                        .setTitle("Send & Type on ${d.name}")
+                        .setView(boxInput)
+                        .setPositiveButton("Type Now") { _, _ ->
+                            val toType = boxInput.text?.toString()?.trim().orEmpty()
+                            if (toType.isNotEmpty()) {
+                                ClipSyncService.sendRemoteType(this, toType, d.deviceId)
+                                Toast.makeText(this, "Typing on ${d.name}...", Toast.LENGTH_SHORT).show()
+                            }
+                        }
+                        .setNegativeButton("Cancel", null)
+                        .show()
+                })
+                actionScroll.addView(actions)
+                box.addView(actionScroll)
             }
             llOnlineDevices.addView(box)
         }
@@ -757,13 +1048,61 @@ class MainActivity : AppCompatActivity() {
         val onSurfaceVar = MaterialColors.getColor(this, com.google.android.material.R.attr.colorOnSurfaceVariant, Color.GRAY)
         val primaryColor = MaterialColors.getColor(this, com.google.android.material.R.attr.colorPrimary, Color.CYAN)
 
+        val onPrimary = MaterialColors.getColor(this, com.google.android.material.R.attr.colorOnPrimary, Color.BLACK)
+        val surfaceHigh = MaterialColors.getColor(this, com.google.android.material.R.attr.colorSurfaceContainerHigh, Color.DKGRAY)
+        val outlineColor = resolveThemeColor(com.google.android.material.R.attr.colorOutlineVariant)
+
+        llFilterChips.removeAllViews()
+        val filters = listOf(
+            "ALL" to "All",
+            "LINKS" to "Links",
+            "IMAGES" to "Images",
+            "SENT" to "Sent",
+            "RECEIVED" to "Received"
+        )
+        for ((key, label) in filters) {
+            val selected = activeFilter == key
+            val pill = TextView(this).apply {
+                text = label
+                setTextColor(if (selected) onPrimary else onSurface)
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+                setTypeface(null, if (selected) Typeface.BOLD else Typeface.NORMAL)
+                background = GradientDrawable().apply {
+                    setColor(if (selected) primaryColor else surfaceHigh)
+                    if (!selected) setStroke(dp(1), outlineColor)
+                    cornerRadius = dp(999).toFloat()
+                }
+                setPadding(dp(14), dp(6), dp(14), dp(6))
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply { marginEnd = dp(8) }
+                setOnClickListener {
+                    if (activeFilter != key) {
+                        activeFilter = key
+                        renderLists()
+                    }
+                }
+            }
+            llFilterChips.addView(pill)
+        }
+
+        updateMergeBarUi()
+
         llPinned.removeAllViews()
         val q = searchQuery.lowercase()
-        val pinned = prefs.getPinned().filter { q.isEmpty() || it.lowercase().contains(q) }
-        sectionPinned.visibility = if (pinned.isEmpty()) View.GONE else View.VISIBLE
-        for (text in pinned) {
+        val showPins = activeFilter == "ALL" || activeFilter == "LINKS"
+        val pinned = if (showPins) {
+            prefs.getPinned().filter {
+                (q.isEmpty() || it.lowercase().contains(q)) &&
+                    (activeFilter != "LINKS" || ClipSmartParser.extractUrl(it) != null)
+            }
+        } else emptyList()
+        sectionPinned.visibility = if (showPins) View.VISIBLE else View.GONE
+        pinned.forEachIndexed { idx, text ->
             llPinned.addView(
                 buildClipCard(
+                    selectionKey = "pin:$idx:${text.hashCode()}",
                     meta = "PINNED",
                     actionLabel = "Unpin",
                     body = text,
@@ -776,19 +1115,34 @@ class MainActivity : AppCompatActivity() {
                     dp = ::dp,
                     onAction = {
                         prefs.togglePin(text)
+                        selectedMergeClips.removeAll { it.second == text }
                         renderLists()
+                    },
+                    onEdit = {
+                        showEditClipDialog(oldText = text, isPinnedCard = true, historyTimestamp = 0L)
                     }
                 )
             )
         }
 
         llHistory.removeAllViews()
-        val items = prefs.getHistory().filter { q.isEmpty() || (it.type != ClipEnvelope.TYPE_IMAGE && it.text.lowercase().contains(q)) }
+        val items = prefs.getHistory().filter { item ->
+            val matchesQuery = q.isEmpty() || (item.type != ClipEnvelope.TYPE_IMAGE && item.text.lowercase().contains(q))
+            val matchesFilter = when (activeFilter) {
+                "LINKS" -> item.type != ClipEnvelope.TYPE_IMAGE && ClipSmartParser.extractUrl(item.text) != null
+                "IMAGES" -> item.type == ClipEnvelope.TYPE_IMAGE
+                "SENT" -> item.outgoing
+                "RECEIVED" -> !item.outgoing
+                else -> true
+            }
+            matchesQuery && matchesFilter
+        }
         if (items.isEmpty()) {
             val emptyCard = MaterialCardView(this).apply {
                 radius = dp(18).toFloat()
                 cardElevation = 0f
-                strokeWidth = 0
+                strokeWidth = dp(1)
+                strokeColor = resolveThemeColor(com.google.android.material.R.attr.colorOutlineVariant)
                 setCardBackgroundColor(cardBg)
             }
             val empty = TextView(this).apply {
@@ -803,7 +1157,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         val fmt = SimpleDateFormat("HH:mm:ss", Locale.getDefault())
-        for (item in items) {
+        items.forEachIndexed { idx, item ->
             val from = item.senderName.ifBlank { item.sourceRole }
             val dir = if (item.outgoing) "SENT" else "FROM $from"
             val time = if (item.timestamp > 0) fmt.format(Date(item.timestamp)) else ""
@@ -814,6 +1168,7 @@ class MainActivity : AppCompatActivity() {
             }
             llHistory.addView(
                 buildClipCard(
+                    selectionKey = "hist:$idx:${item.timestamp}:${item.text.hashCode()}",
                     meta = "$dir • $time",
                     actionLabel = action,
                     body = item.text,
@@ -833,13 +1188,17 @@ class MainActivity : AppCompatActivity() {
                             Toast.makeText(this, if (nowPinned) "Pinned snippet" else "Unpinned", Toast.LENGTH_SHORT).show()
                             renderLists()
                         }
-                    }
+                    },
+                    onEdit = if (item.type != ClipEnvelope.TYPE_IMAGE) {
+                        { showEditClipDialog(oldText = item.text, isPinnedCard = false, historyTimestamp = item.timestamp) }
+                    } else null
                 )
             )
         }
     }
 
     private fun buildClipCard(
+        selectionKey: String,
         meta: String,
         actionLabel: String,
         body: String,
@@ -850,13 +1209,20 @@ class MainActivity : AppCompatActivity() {
         primaryColor: Int,
         onSurface: Int,
         dp: (Int) -> Int,
-        onAction: () -> Unit
+        onAction: () -> Unit,
+        onEdit: (() -> Unit)? = null
     ): MaterialCardView {
         val isImage = type == ClipEnvelope.TYPE_IMAGE
+        val mergeOrderIdx = if (mergeMode && !isImage) {
+            selectedMergeClips.indexOfFirst { it.first == selectionKey }
+        } else -1
+        val isSelectedForMerge = mergeOrderIdx >= 0
+
         val card = MaterialCardView(this).apply {
-            radius = dp(18).toFloat()
+            radius = dp(20).toFloat()
             cardElevation = 0f
-            strokeWidth = 0
+            strokeWidth = if (isSelectedForMerge) dp(2) else dp(1)
+            strokeColor = if (isSelectedForMerge) primaryColor else resolveThemeColor(com.google.android.material.R.attr.colorOutlineVariant)
             setCardBackgroundColor(cardBg)
             isClickable = true
             isFocusable = true
@@ -865,7 +1231,13 @@ class MainActivity : AppCompatActivity() {
                 LinearLayout.LayoutParams.WRAP_CONTENT
             ).apply { bottomMargin = dp(10) }
             setOnClickListener {
-                if (isImage) {
+                if (mergeMode) {
+                    if (isImage) {
+                        Toast.makeText(this@MainActivity, "Only text clips can be merged", Toast.LENGTH_SHORT).show()
+                    } else {
+                        toggleMergeSelection(selectionKey, body)
+                    }
+                } else if (isImage) {
                     val ok = ClipImageHelper.saveBase64ToGallery(this@MainActivity, body)
                     Toast.makeText(this@MainActivity, if (ok) "Saved to Pictures/clipSYNC" else "Save failed", Toast.LENGTH_SHORT).show()
                 } else {
@@ -873,6 +1245,20 @@ class MainActivity : AppCompatActivity() {
                     ClipSyncService.markLocallyApplied(body)
                     cm.setPrimaryClip(ClipData.newPlainText("clipSYNC", body))
                     Toast.makeText(this@MainActivity, "Copied to Gboard / Clipboard", Toast.LENGTH_SHORT).show()
+                }
+            }
+            if (!isImage) {
+                setOnLongClickListener {
+                    if (!mergeMode) {
+                        mergeMode = true
+                        selectedMergeClips.clear()
+                        selectedMergeClips.add(selectionKey to body)
+                        Toast.makeText(this@MainActivity, "Merge mode: tap 1-3 more clips", Toast.LENGTH_SHORT).show()
+                        renderLists()
+                    } else {
+                        toggleMergeSelection(selectionKey, body)
+                    }
+                    true
                 }
             }
         }
@@ -888,7 +1274,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         val tvMeta = TextView(this).apply {
-            text = meta
+            text = if (isSelectedForMerge) "[${mergeOrderIdx + 1}] $meta" else meta
             setTextColor(primaryColor)
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
             typeface = Typeface.MONOSPACE
@@ -982,20 +1368,101 @@ class MainActivity : AppCompatActivity() {
                 })
             }
             smart.phone?.let { ph ->
-                chips.add("Copy Phone" to {
+                val digits = ph.filter { it.isDigit() }
+                val waDigits = if (digits.length == 10) "91$digits" else digits
+                chips.add("WhatsApp" to {
+                    try {
+                        startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://wa.me/$waDigits")))
+                    } catch (_: Exception) {
+                    }
+                })
+                chips.add("Call" to {
+                    try {
+                        startActivity(Intent(Intent.ACTION_DIAL, Uri.parse("tel:$ph")))
+                    } catch (_: Exception) {
+                    }
+                })
+            }
+            if (!isImage) {
+                // #12 Smart Dev / Power Transforms (Contextual)
+                ClipSmartParser.prettyPrintJson(body)?.let { prettyJson ->
+                    chips.add("Format JSON" to {
+                        val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                        ClipSyncService.markLocallyApplied(prettyJson)
+                        cm.setPrimaryClip(ClipData.newPlainText("clipSYNC JSON", prettyJson))
+                        Toast.makeText(this, "Formatted JSON copied!", Toast.LENGTH_SHORT).show()
+                    })
+                }
+                ClipSmartParser.tryDecodeBase64(body)?.let { decoded ->
+                    chips.add("Decode B64" to {
+                        AlertDialog.Builder(this)
+                            .setTitle("Base64 Decoded")
+                            .setMessage(decoded.take(2000))
+                            .setPositiveButton("Copy Decoded") { _, _ ->
+                                val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                ClipSyncService.markLocallyApplied(decoded)
+                                cm.setPrimaryClip(ClipData.newPlainText("clipSYNC Base64", decoded))
+                                Toast.makeText(this, "Decoded text copied!", Toast.LENGTH_SHORT).show()
+                            }
+                            .setNegativeButton("Close", null)
+                            .show()
+                    })
+                }
+                val allUrls = ClipSmartParser.extractAllUrls(body)
+                if (allUrls.size >= 2) {
+                    chips.add("All Links (${allUrls.size})" to {
+                        val joined = allUrls.joinToString("\n")
+                        val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                        ClipSyncService.markLocallyApplied(joined)
+                        cm.setPrimaryClip(ClipData.newPlainText("clipSYNC Links", joined))
+                        Toast.makeText(this, "${allUrls.size} links copied!", Toast.LENGTH_SHORT).show()
+                    })
+                }
+
+                // #14 Instant Resend + Show QR
+                chips.add("Resend" to {
+                    if (!prefs.isConfigured()) {
+                        Toast.makeText(this, "Configure API Key in Devices tab first", Toast.LENGTH_SHORT).show()
+                    } else {
+                        ClipSyncService.sendText(this, body, forceResend = true)
+                        Toast.makeText(this, "Resent clip!", Toast.LENGTH_SHORT).show()
+                    }
+                })
+                chips.add("QR" to {
+                    showClipQrDialog(body)
+                })
+
+                if (onEdit != null) {
+                    chips.add("Edit" to { onEdit() })
+                }
+                chips.add("Case" to {
+                    showCaseTransformDialog(body)
+                })
+                chips.add("Clean" to {
+                    val cleaned = body.replace(Regex("\\s+"), " ").trim()
                     val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                    ClipSyncService.markLocallyApplied(ph)
-                    cm.setPrimaryClip(ClipData.newPlainText("Phone", ph))
-                    Toast.makeText(this, "Phone copied", Toast.LENGTH_SHORT).show()
+                    ClipSyncService.markLocallyApplied(cleaned)
+                    cm.setPrimaryClip(ClipData.newPlainText("clipSYNC Clean", cleaned))
+                    Toast.makeText(this, "Cleaned text copied", Toast.LENGTH_SHORT).show()
+                })
+                chips.add("Share" to {
+                    val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                        setType("text/plain")
+                        putExtra(Intent.EXTRA_TEXT, body)
+                    }
+                    startActivity(Intent.createChooser(shareIntent, "Share clip"))
                 })
             }
 
             if (chips.isNotEmpty()) {
-                val chipRow = LinearLayout(this).apply {
-                    orientation = LinearLayout.HORIZONTAL
+                val chipScroll = HorizontalScrollView(this).apply {
+                    isHorizontalScrollBarEnabled = false
                     setPadding(0, dp(8), 0, 0)
                 }
-                for ((label, handler) in chips.take(2)) {
+                val chipRow = LinearLayout(this).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                }
+                for ((label, handler) in chips) {
                     val chip = TextView(this).apply {
                         text = label
                         setTextColor(onChip)
@@ -1014,11 +1481,339 @@ class MainActivity : AppCompatActivity() {
                     }
                     chipRow.addView(chip)
                 }
-                row.addView(chipRow)
+                chipScroll.addView(chipRow)
+                row.addView(chipScroll)
             }
         }
 
         card.addView(row)
         return card
     }
+
+    private fun dp(v: Int): Int = (v * resources.displayMetrics.density).toInt()
+
+    private fun resolveThemeColor(attr: Int): Int {
+        val tv = TypedValue()
+        theme.resolveAttribute(attr, tv, true)
+        return tv.data
+    }
+
+    private fun exportHistoryToDownloads() {
+        try {
+            val sb = StringBuilder()
+            sb.append("clipSYNC Backup Export\n")
+            sb.append("======================\n\n")
+            val pins = prefs.getPinned()
+            if (pins.isNotEmpty()) {
+                sb.append("--- PINNED SNIPPETS ---\n")
+                pins.forEachIndexed { idx, p -> sb.append("${idx + 1}. $p\n\n") }
+            }
+            val items = prefs.getHistory().filter { it.type != ClipEnvelope.TYPE_IMAGE }
+            sb.append("--- RECENT CLIPS (${items.size}) ---\n")
+            val df = SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.getDefault())
+            for (it in items) {
+                val dir = if (it.outgoing) "SENT" else "RECV"
+                sb.append("[${df.format(Date(it.timestamp))}] [$dir] ${it.senderName.ifBlank { it.sourceRole }}:\n${it.text}\n\n")
+            }
+            val cv = ContentValues().apply {
+                put(MediaStore.Downloads.DISPLAY_NAME, "clipSYNC-history-${System.currentTimeMillis() / 1000}.txt")
+                put(MediaStore.Downloads.MIME_TYPE, "text/plain")
+                put(MediaStore.Downloads.RELATIVE_PATH, "Download/")
+            }
+            val uri = contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, cv)
+            if (uri != null) {
+                contentResolver.openOutputStream(uri)?.use { out ->
+                    out.write(sb.toString().toByteArray(Charsets.UTF_8))
+                }
+                Toast.makeText(this, "Exported to Downloads!", Toast.LENGTH_LONG).show()
+            } else {
+                Toast.makeText(this, "Export failed", Toast.LENGTH_SHORT).show()
+            }
+        } catch (e: Exception) {
+            Toast.makeText(this, "Export error: ${e.message}", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+
+    private fun updateQuietLabel() {
+        swQuiet.text = String.format(
+            Locale.US,
+            "Quiet Hours (%02d:00-%02d:00 • Hold to edit)",
+            prefs.quietStartHour,
+            prefs.quietEndHour
+        )
+    }
+
+    private fun updateExpiryLabel() {
+        btnExpiry.text = when (prefs.historyExpiryHours) {
+            24 -> "Auto-Clean: 24h"
+            168 -> "Auto-Clean: 7d"
+            else -> "Auto-Clean: Off"
+        }
+    }
+
+    private fun syncAllSettingsViewsFromPrefs() {
+        suppressSwitch = true
+        etDeviceName.setText(prefs.deviceName)
+        tgRole.check(if (prefs.deviceRole == Prefs.ROLE_PRIMARY) R.id.btnRolePrimary else R.id.btnRoleSecondary)
+        tgMode.check(if (prefs.syncMode == Prefs.MODE_HUB) R.id.btnModeHub else R.id.btnModeAll)
+        swReceiveOnly.isChecked = prefs.receiveOnly
+        swAutoBoot.isChecked = prefs.autoStartOnBoot
+        swAutoCopy.isChecked = prefs.autoCopy
+        swNotif.isChecked = prefs.showNotification
+        swPopup.isChecked = prefs.showPopup && Settings.canDrawOverlays(this)
+        val a11yOn = isAccessibilityEnabled()
+        val logsOn = hasReadLogsPermission() || ClipSyncService.isRootWatcherActive
+        swAutoCapture.isChecked = prefs.autoCapture && (a11yOn || logsOn)
+        swCleanUrls.isChecked = prefs.cleanUrls
+        swSkipSensitive.isChecked = prefs.skipSensitive
+        swAutoClean.isChecked = prefs.autoCleanCloud
+        swAutoSaveImg.isChecked = prefs.autoSaveImages
+        swAutoSyncShot.isChecked = prefs.autoSyncScreenshots
+        swLanTurbo.isChecked = prefs.lanTurbo
+        swAutoForwardOtp.isChecked = prefs.autoForwardOtp
+        swAutoTypeOtp.isChecked = prefs.autoTypeOtp
+        swAutoGhostOtp.isChecked = prefs.autoGhostOtp
+        swAutoHandoff.isChecked = prefs.autoHandoffLinks
+        swAutoDeleteSs.isChecked = prefs.autoDeleteScreenshots
+        swQuiet.isChecked = prefs.quietHoursEnabled
+        updateQuietLabel()
+        updateExpiryLabel()
+        suppressSwitch = false
+    }
+
+    private fun showAddPinDialog() {
+        val box = EditText(this).apply {
+            hint = "Enter snippet (UPI, address, command...)"
+            minLines = 3
+            maxLines = 8
+            gravity = Gravity.TOP or Gravity.START
+            setPadding(dp(20), dp(14), dp(20), dp(14))
+        }
+        AlertDialog.Builder(this)
+            .setTitle("Add Pinned Snippet")
+            .setView(box)
+            .setPositiveButton("Save Pin") { _, _ ->
+                val txt = box.text?.toString()?.trim().orEmpty()
+                if (txt.isEmpty()) {
+                    Toast.makeText(this, "Snippet cannot be empty", Toast.LENGTH_SHORT).show()
+                } else {
+                    prefs.addPin(txt)
+                    renderLists()
+                    Toast.makeText(this, "Pinned snippet added!", Toast.LENGTH_SHORT).show()
+                }
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    private fun showEditClipDialog(oldText: String, isPinnedCard: Boolean, historyTimestamp: Long) {
+        val box = EditText(this).apply {
+            setText(oldText)
+            setSelection(oldText.length)
+            minLines = 3
+            maxLines = 8
+            gravity = Gravity.TOP or Gravity.START
+            setPadding(dp(20), dp(14), dp(20), dp(14))
+        }
+        fun persistEdit(updated: String) {
+            if (isPinnedCard) {
+                prefs.updatePin(oldText, updated)
+            } else {
+                prefs.updateHistoryItem(historyTimestamp, oldText, updated)
+            }
+            selectedMergeClips.removeAll { it.second == oldText }
+        }
+        AlertDialog.Builder(this)
+            .setTitle(if (isPinnedCard) "Edit Pinned Snippet" else "Edit Clip")
+            .setView(box)
+            .setPositiveButton("Save & Copy") { _, _ ->
+                val updated = box.text?.toString()?.trim().orEmpty()
+                if (updated.isEmpty()) {
+                    Toast.makeText(this, "Clip cannot be empty", Toast.LENGTH_SHORT).show()
+                    return@setPositiveButton
+                }
+                persistEdit(updated)
+                val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                ClipSyncService.markLocallyApplied(updated)
+                cm.setPrimaryClip(ClipData.newPlainText("clipSYNC", updated))
+                renderLists()
+                Toast.makeText(this, "Updated & copied!", Toast.LENGTH_SHORT).show()
+            }
+            .setNeutralButton("Save & Sync") { _, _ ->
+                val updated = box.text?.toString()?.trim().orEmpty()
+                if (updated.isEmpty()) {
+                    Toast.makeText(this, "Clip cannot be empty", Toast.LENGTH_SHORT).show()
+                    return@setNeutralButton
+                }
+                persistEdit(updated)
+                if (prefs.isConfigured()) {
+                    ClipSyncService.sendText(this, updated)
+                    Toast.makeText(this, "Updated & synced!", Toast.LENGTH_SHORT).show()
+                } else {
+                    val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                    ClipSyncService.markLocallyApplied(updated)
+                    cm.setPrimaryClip(ClipData.newPlainText("clipSYNC", updated))
+                    Toast.makeText(this, "Saved locally (configure Room to sync)", Toast.LENGTH_SHORT).show()
+                }
+                renderLists()
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    private fun updateMergeBarUi() {
+        btnMergeMode.text = if (mergeMode) "Done" else "Merge"
+        cardMergeBar.visibility = if (mergeMode) View.VISIBLE else View.GONE
+        tvMergeStatus.text = "Select 2-4 clips (${selectedMergeClips.size}/4)"
+        btnMergeSep.text = when (mergeSepIndex) {
+            1 -> "Sep: Space"
+            2 -> "Sep: Comma"
+            else -> "Sep: Newline"
+        }
+    }
+
+    private fun toggleMergeSelection(key: String, text: String) {
+        val idx = selectedMergeClips.indexOfFirst { it.first == key }
+        if (idx >= 0) {
+            selectedMergeClips.removeAt(idx)
+        } else {
+            if (selectedMergeClips.size >= 4) {
+                Toast.makeText(this, "Max 4 clips can be merged", Toast.LENGTH_SHORT).show()
+                return
+            }
+            selectedMergeClips.add(key to text)
+        }
+        renderLists()
+    }
+
+    private fun executeMerge(sendToDevices: Boolean) {
+        if (selectedMergeClips.size < 2) {
+            Toast.makeText(this, "Select at least 2 clips to merge", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val sep = when (mergeSepIndex) {
+            1 -> " "
+            2 -> ", "
+            else -> "\n"
+        }
+        val merged = selectedMergeClips.joinToString(sep) { it.second }
+        val count = selectedMergeClips.size
+        if (sendToDevices) {
+            if (!prefs.isConfigured()) {
+                Toast.makeText(this, "Configure API Key in Devices tab first", Toast.LENGTH_SHORT).show()
+                return
+            }
+            ClipSyncService.sendText(this, merged)
+            Toast.makeText(this, "Merged $count clips & synced!", Toast.LENGTH_SHORT).show()
+        } else {
+            val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+            ClipSyncService.markLocallyApplied(merged)
+            cm.setPrimaryClip(ClipData.newPlainText("clipSYNC Merged", merged))
+            Toast.makeText(this, "Merged $count clips & copied!", Toast.LENGTH_SHORT).show()
+        }
+        mergeMode = false
+        selectedMergeClips.clear()
+        renderLists()
+    }
+
+    private fun exportBackupJsonToDownloads() {
+        try {
+            val json = prefs.exportSettingsBackupJson()
+            val stamp = SimpleDateFormat("yyyyMMdd-HHmm", Locale.US).format(Date())
+            val fileName = "clipSYNC-backup-$stamp.json"
+            val cv = ContentValues().apply {
+                put(MediaStore.Downloads.DISPLAY_NAME, fileName)
+                put(MediaStore.Downloads.MIME_TYPE, "application/json")
+                put(MediaStore.Downloads.RELATIVE_PATH, "Download/")
+            }
+            val uri = contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, cv)
+            if (uri != null) {
+                contentResolver.openOutputStream(uri)?.use { out ->
+                    out.write(json.toByteArray(Charsets.UTF_8))
+                }
+                Toast.makeText(this, "Backup saved: Download/$fileName", Toast.LENGTH_LONG).show()
+            } else {
+                Toast.makeText(this, "Backup failed", Toast.LENGTH_SHORT).show()
+            }
+        } catch (e: Exception) {
+            Toast.makeText(this, "Backup error: ${e.message}", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    private fun importBackupJsonFromUri(uri: Uri) {
+        try {
+            val raw = contentResolver.openInputStream(uri)?.use { input ->
+                val buf = ByteArray(2_000_000)
+                var total = 0
+                while (total < buf.size) {
+                    val n = input.read(buf, total, buf.size - total)
+                    if (n <= 0) break
+                    total += n
+                }
+                String(buf, 0, total, Charsets.UTF_8)
+            }.orEmpty()
+            val res = prefs.importSettingsBackupJson(raw)
+            if (res != null) {
+                syncAllSettingsViewsFromPrefs()
+                ClipSyncService.refreshNotification(this)
+                refreshUiState()
+                Toast.makeText(
+                    this,
+                    "Restored ${res.pinsCount} pins & ${res.prefsCount} settings!",
+                    Toast.LENGTH_LONG
+                ).show()
+            } else {
+                Toast.makeText(this, "Invalid clipSYNC backup JSON", Toast.LENGTH_LONG).show()
+            }
+        } catch (e: Exception) {
+            Toast.makeText(this, "Restore error: ${e.message}", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+
+    private fun showClipQrDialog(text: String) {
+        val bmp = QrCodeGenerator.generateBitmap(text, dp(260))
+        if (bmp == null) {
+            Toast.makeText(this, "Clip too large for QR (max ~850 chars)", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val iv = ImageView(this).apply {
+            setImageBitmap(bmp)
+            adjustViewBounds = true
+            setPadding(dp(20), dp(16), dp(20), dp(8))
+        }
+        AlertDialog.Builder(this)
+            .setTitle("Clip QR Code")
+            .setMessage(text.replace("\n", " ").take(90))
+            .setView(iv)
+            .setPositiveButton("Copy Text") { _, _ ->
+                val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                ClipSyncService.markLocallyApplied(text)
+                cm.setPrimaryClip(ClipData.newPlainText("clipSYNC", text))
+                Toast.makeText(this, "Copied!", Toast.LENGTH_SHORT).show()
+            }
+            .setNegativeButton("Close", null)
+            .show()
+    }
+
+    private fun showCaseTransformDialog(text: String) {
+        val options = arrayOf("UPPERCASE", "lowercase", "Title Case")
+        AlertDialog.Builder(this)
+            .setTitle("Transform Case & Copy")
+            .setItems(options) { _, which ->
+                val result = when (which) {
+                    0 -> text.uppercase(Locale.getDefault())
+                    1 -> text.lowercase(Locale.getDefault())
+                    else -> ClipSmartParser.toTitleCase(text)
+                }
+                val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                ClipSyncService.markLocallyApplied(result)
+                cm.setPrimaryClip(ClipData.newPlainText("clipSYNC Transform", result))
+                Toast.makeText(this, "${options[which]} copied!", Toast.LENGTH_SHORT).show()
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
 }

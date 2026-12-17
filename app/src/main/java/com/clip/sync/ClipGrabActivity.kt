@@ -16,6 +16,7 @@ class ClipGrabActivity : AppCompatActivity() {
 
     companion object {
         const val EXTRA_SILENT = "extra_silent"
+        const val EXTRA_TARGET_ID = "extra_target_id"
     }
 
     private var handled = false
@@ -105,7 +106,7 @@ class ClipGrabActivity : AppCompatActivity() {
         if (text.isNullOrEmpty()) {
             if (!silent) Toast.makeText(this, "No text in clipboard", Toast.LENGTH_SHORT).show()
         } else {
-            ClipSyncService.sendText(this, text)
+            ClipSyncService.sendText(this, text, intent?.getStringExtra(EXTRA_TARGET_ID))
             if (!silent) Toast.makeText(this, "Synced clip!", Toast.LENGTH_SHORT).show()
         }
         finishSilently()

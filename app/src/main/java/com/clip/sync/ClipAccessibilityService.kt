@@ -14,6 +14,13 @@ class ClipAccessibilityService : AccessibilityService() {
         @Volatile var isServiceConnected: Boolean = false
         @Volatile private var instance: ClipAccessibilityService? = null
 
+        fun disableIfRunning() {
+            try {
+                instance?.disableSelf()
+            } catch (_: Exception) {
+            }
+        }
+
         fun pasteIntoFocusedNode(text: String): Boolean {
             val svc = instance ?: return false
             return try {
@@ -46,7 +53,7 @@ class ClipAccessibilityService : AccessibilityService() {
         if (pkg == packageName.lowercase()) return
 
         val prefs = Prefs(this)
-        if (!prefs.autoCapture || !prefs.serviceEnabled || !prefs.isConfigured()) return
+        if (prefs.deepFreezeActive || prefs.receiveOnly || !prefs.autoCapture || !prefs.serviceEnabled || !prefs.isConfigured()) return
 
         val blocked = prefs.blockedApps.split(",").map { it.trim().lowercase() }.filter { it.isNotEmpty() }
         if (blocked.any { pkg.contains(it) }) return

@@ -41,6 +41,14 @@ class ClipActionReceiver : BroadcastReceiver() {
                 Thread {
                     val ok = RootHelper.injectText(text) || ClipAccessibilityService.pasteIntoFocusedNode(text)
                     Handler(Looper.getMainLooper()).post {
+                        if (!ok) {
+                            try {
+                                val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                ClipSyncService.markLocallyApplied(text)
+                                cm.setPrimaryClip(ClipData.newPlainText("clipSYNC", text))
+                            } catch (_: Exception) {
+                            }
+                        }
                         Toast.makeText(
                             context,
                             if (ok) "Typed into active box!" else "Copied (tap input box & paste)",

@@ -124,6 +124,51 @@ class SupabaseClient(private val scope: CoroutineScope) {
         }
     }
 
+    suspend fun fetchRecentClips(
+        baseUrl: String,
+        apiKey: String,
+        roomId: String,
+        limit: Int = 3
+    ): List<IncomingClip> = withContext(Dispatchers.IO) {
+        val result = mutableListOf<IncomingClip>()
+        try {
+            val encodedRoom = URLEncoder.encode(roomId, "UTF-8")
+            val sinceIso = URLEncoder.encode(java.time.Instant.now().minusSeconds(120).toString(), "UTF-8")
+            val url = "${baseUrl.trimEnd('/')}/rest/v1/clips?room_id=eq.$encodedRoom&created_at=gte.$sinceIso&order=created_at.desc&limit=$limit"
+            val reqBuilder = Request.Builder()
+                .url(url)
+                .get()
+                .addHeader("apikey", apiKey)
+            if (apiKey.startsWith("eyJ")) {
+                reqBuilder.addHeader("Authorization", "Bearer $apiKey")
+            }
+            val req = reqBuilder.build()
+            http.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return@withContext emptyList()
+                val raw = resp.body?.string() ?: return@withContext emptyList()
+                val arr = JSONArray(raw)
+                for (i in (arr.length() - 1) downTo 0) {
+                    val obj = arr.optJSONObject(i) ?: continue
+                    val payload = obj.optString("payload", "")
+                    if (payload.isBlank()) continue
+                    val senderId = obj.optString("sender_id", "")
+                    val senderRole = obj.optString("sender_role", Prefs.ROLE_SECONDARY)
+                    val clipHash = obj.optString("clip_hash", SyncCrypto.sha256(payload))
+                    result.add(
+                        IncomingClip(
+                            senderId = senderId,
+                            senderRole = senderRole,
+                            encryptedPayload = payload,
+                            clipHash = clipHash
+                        )
+                    )
+                }
+            }
+        } catch (_: Exception) {
+        }
+        result
+    }
+
     suspend fun wipeRoomClips(
         baseUrl: String,
         apiKey: String,
@@ -252,8 +297,6 @@ class SupabaseClient(private val scope: CoroutineScope) {
                                             put("name", myDeviceName)
                                             put("role", myRole)
                                             if (myLanIp.isNotBlank()) put("lan_ip", myLanIp)
-                        if (myBatteryPct >= 0) put("bat", myBatteryPct)
-                        put("chg", myCharging)
                                             if (myBatteryPct >= 0) put("bat", myBatteryPct)
                                             put("chg", myCharging)
                                         })

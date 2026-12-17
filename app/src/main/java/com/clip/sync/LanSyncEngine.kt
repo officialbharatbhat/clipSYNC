@@ -42,7 +42,7 @@ class LanSyncEngine(
         private const val TCP_PORT = 48913
         private const val MAX_UDP_BYTES = 60_000
         private const val MAX_TCP_BYTES = 16_000_000
-        private const val PEER_TTL_MS = 50_000L
+        private const val PEER_TTL_MS = 300_000L
     }
 
     private var udpJob: Job? = null
@@ -56,7 +56,6 @@ class LanSyncEngine(
     @Volatile private var localDeviceName: String = ""
     @Volatile private var localRole: String = Prefs.ROLE_SECONDARY
 
-    private var multicastLock: WifiManager.MulticastLock? = null
     private val peers = ConcurrentHashMap<String, LanPeer>()
     private var onPeersChangedCallback: ((List<OnlineDevice>) -> Unit)? = null
     private var batteryProvider: (() -> Pair<Int, Boolean>)? = null
@@ -82,7 +81,6 @@ class LanSyncEngine(
         }
         stop()
         activeRoomId = roomId
-        acquireMulticastLock()
 
         // 1. UDP listener for peer discovery beacons + legacy small clip packets
         udpJob = scope.launch(Dispatchers.IO) {
@@ -181,8 +179,12 @@ class LanSyncEngine(
                     // Refresh peer entry from incoming TCP sender IP
                     val ip = sock.inetAddress?.hostAddress.orEmpty()
                     if (ip.isNotBlank()) {
-                        val name = obj.optString("sender_name", peers[senderId]?.name ?: senderId)
-                        peers[senderId] = LanPeer(senderId, name, senderRole, ip, TCP_PORT, System.currentTimeMillis())
+                        val prev = peers[senderId]
+                        val name = obj.optString("sender_name", prev?.name ?: senderId)
+                        peers[senderId] = LanPeer(
+                            senderId, name, senderRole, ip, TCP_PORT, System.currentTimeMillis(),
+                            prev?.batteryPct ?: -1, prev?.isCharging ?: false
+                        )
                         notifyPeersChanged()
                     }
                     // Send 1-byte ACK before dispatching so sender knows LAN delivery succeeded
@@ -393,25 +395,6 @@ class LanSyncEngine(
         onPeersChangedCallback?.invoke(list)
     }
 
-    private fun acquireMulticastLock() {
-        try {
-            val wm = context.applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
-            val lock = wm?.createMulticastLock("clipSYNC_LAN")?.apply {
-                setReferenceCounted(false)
-                acquire()
-            }
-            multicastLock = lock
-        } catch (_: Exception) {
-        }
-    }
-
-    private fun releaseMulticastLock() {
-        try {
-            multicastLock?.let { if (it.isHeld) it.release() }
-        } catch (_: Exception) {
-        }
-        multicastLock = null
-    }
 
     fun stop() {
         activeRoomId = null
@@ -432,6 +415,5 @@ class LanSyncEngine(
         }
         rxTcpServer = null
         peers.clear()
-        releaseMulticastLock()
     }
 }

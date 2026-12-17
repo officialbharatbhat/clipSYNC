@@ -3,36 +3,45 @@
 <head>
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-<title>clipSYNC Web v2.0</title>
+<title>clipSYNC Web v3.3.7</title>
 <style>
   :root {
-    --bg: #0f1117; --card: #181c26; --card2: #222836; --border: #2c3345;
-    --text: #eef2ff; --muted: #94a3b8; --accent: #60a5fa; --accent-fg: #0b192c;
-    --green: #22c55e; --amber: #f59e0b;
+    --bg: #000000; --card: #0b0d12; --card2: #141821; --border: #1f2633;
+    --text: #f1f5f9; --muted: #8b9bb4; --accent: #38bdf8; --accent-fg: #031522;
+    --green: #10b981; --amber: #f59e0b;
   }
   * { box-sizing: border-box; font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif; }
   body { margin: 0; background: var(--bg); color: var(--text); padding: 20px; display: flex; justify-content: center; }
-  .wrap { width: 100%; max-width: 720px; display: flex; flex-direction: column; gap: 14px; }
+  .wrap { width: 100%; max-width: 760px; display: flex; flex-direction: column; gap: 14px; }
   .head { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
-  .title { font-size: 22px; font-weight: 800; letter-spacing: -0.02em; }
-  .badge { font-family: monospace; font-size: 11px; padding: 3px 9px; border-radius: 999px; background: var(--card2); color: var(--accent); font-weight: 700; }
+  .title { font-size: 22px; font-weight: 800; letter-spacing: -0.03em; }
+  .badge { font-family: monospace; font-size: 11px; padding: 3px 9px; border-radius: 999px; background: var(--card2); color: var(--accent); border: 1px solid var(--border); font-weight: 700; }
   .card { background: var(--card); border: 1px solid var(--border); border-radius: 20px; padding: 16px; display: flex; flex-direction: column; gap: 10px; }
+  .section-label { font-family: monospace; font-size: 11px; font-weight: 700; color: var(--accent); letter-spacing: 0.04em; text-transform: uppercase; }
   .row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
   .dot { width: 9px; height: 9px; border-radius: 50%; background: var(--muted); }
-  .dot.on { background: var(--green); }
+  .dot.on { background: var(--green); box-shadow: 0 0 8px rgba(16, 185, 129, 0.55); }
   .dot.wait { background: var(--amber); }
   input, textarea, select {
     width: 100%; background: var(--card2); color: var(--text); border: 1px solid var(--border);
     border-radius: 12px; padding: 10px 13px; font-size: 14px; outline: none;
   }
-  textarea { min-height: 86px; resize: vertical; }
+  input:focus, textarea:focus, select:focus { border-color: var(--accent); }
+  textarea { min-height: 82px; resize: vertical; }
   button {
-    border: 0; border-radius: 12px; padding: 9px 15px; font-weight: 700; font-size: 13px;
-    cursor: pointer; background: var(--accent); color: var(--accent-fg);
+    border: 0; border-radius: 12px; padding: 9px 14px; font-weight: 700; font-size: 13px;
+    cursor: pointer; background: var(--accent); color: var(--accent-fg); transition: opacity 0.15s;
   }
+  button:hover { opacity: 0.9; }
   button.sec { background: var(--card2); color: var(--text); border: 1px solid var(--border); }
-  .clip { background: var(--card2); border-radius: 14px; padding: 12px 14px; display: flex; flex-direction: column; gap: 8px; }
-  .clip-meta { display: flex; justify-content: space-between; align-items: center; font-family: monospace; font-size: 11px; color: var(--accent); }
+  .pill {
+    display: inline-flex; align-items: center; gap: 6px; padding: 5px 11px; border-radius: 999px;
+    background: var(--card2); border: 1px solid var(--border); color: var(--text);
+    font-size: 12px; font-weight: 600; cursor: pointer; user-select: none;
+  }
+  .pill.active { background: var(--accent); color: var(--accent-fg); border-color: var(--accent); }
+  .clip { background: var(--card2); border: 1px solid var(--border); border-radius: 14px; padding: 12px 14px; display: flex; flex-direction: column; gap: 8px; }
+  .clip-meta { display: flex; justify-content: space-between; align-items: center; gap: 8px; font-family: monospace; font-size: 11px; color: var(--accent); }
   .clip-body { font-size: 14px; white-space: pre-wrap; word-break: break-word; }
   .clip img { max-width: 100%; max-height: 260px; border-radius: 10px; object-fit: contain; background: #000; }
   .muted { color: var(--muted); font-size: 12.5px; }
@@ -42,28 +51,46 @@
 <div class="wrap">
   <div class="head">
     <div>
-      <div class="title">clipSYNC <span class="badge">Web v2.0</span></div>
-      <div class="muted">Bharat Bhat • E2E AES-256-GCM • Presence + Ghost + Images</div>
+      <div class="title">clipSYNC <span class="badge">Web v3.3.7</span></div>
+      <div class="muted">Bharat Bhat • AMOLED Obsidian • E2E AES-256-GCM</div>
     </div>
     <div class="row"><span id="dot" class="dot"></span><span id="status" class="muted">Disconnected</span></div>
   </div>
 
+  <!-- Connection + Target Device Picker -->
   <div class="card">
     <div class="row">
-      <input id="pairInput" placeholder="Paste clipsync:// pairing code from Android app" style="flex:1;min-width:220px" />
+      <input id="pairInput" placeholder="Paste CLIPSYNC_PAIR:... or clipsync://... pairing code" style="flex:1;min-width:220px" />
       <select id="roleSelect" style="width:auto">
         <option value="SECONDARY">Secondary (PC)</option>
         <option value="PRIMARY">Primary (PC)</option>
       </select>
       <button onclick="connectFromPair()">Connect</button>
     </div>
-    <div id="presenceBar" class="muted">Online devices: —</div>
+    <div class="section-label">Target Device</div>
+    <div id="presenceBar" class="row">
+      <span class="pill active">All Devices</span>
+    </div>
   </div>
 
+  <!-- Live Scratchpad -->
+  <div class="card">
+    <div class="row" style="justify-content:space-between">
+      <span class="section-label">Live Scratchpad</span>
+      <div class="row">
+        <span id="noteMeta" class="muted"></span>
+        <button class="sec" style="padding:5px 11px;font-size:12px" onclick="syncScratchpadNow()">Sync Note</button>
+      </div>
+    </div>
+    <textarea id="scratchpadBox" style="min-height:64px" placeholder="Shared mini note across all devices..."></textarea>
+  </div>
+
+  <!-- Composer: Send Text / Send & Type / Handoff -->
   <div class="card">
     <textarea id="sendBox" placeholder="Type/paste text or Ctrl+V an image to send to your phone..."></textarea>
     <div class="row">
       <button onclick="sendTextNow('text')">Send Text</button>
+      <button class="sec" onclick="sendTextNow('cmd_type_text')">Send &amp; Type</button>
       <button class="sec" onclick="sendTextNow('handoff')">Handoff Link</button>
       <label class="muted" style="display:flex;align-items:center;gap:5px;cursor:pointer">
         <input id="ghostChk" type="checkbox" style="width:auto" /> Ghost (30s)
@@ -74,10 +101,11 @@
     </div>
   </div>
 
+  <!-- Live Clips -->
   <div class="card">
     <div class="row" style="justify-content:space-between">
-      <strong>Live Clips</strong>
-      <button class="sec" onclick="document.getElementById('list').innerHTML=''">Clear</button>
+      <span class="section-label">Live Clips</span>
+      <button class="sec" style="padding:5px 11px;font-size:12px" onclick="document.getElementById('list').innerHTML=''">Clear</button>
     </div>
     <div id="list" style="display:flex;flex-direction:column;gap:8px"></div>
   </div>
@@ -85,6 +113,7 @@
 
 <script>
 let cfg = null, ws = null, hb = null, ref = 1;
+let targetDeviceId = "";
 const deviceId = "PC_WEB-" + Math.random().toString(36).slice(2, 10);
 const enc = new TextEncoder(), dec = new TextDecoder();
 const presence = {};
@@ -95,10 +124,30 @@ function setStatus(state, text) {
 }
 
 function renderPresence() {
-  const vals = Object.values(presence);
-  document.getElementById("presenceBar").textContent = vals.length
-    ? "Online: " + vals.map(d => `${d.name} (${d.role})`).join(" • ")
-    : "Online devices: none";
+  const bar = document.getElementById("presenceBar");
+  bar.innerHTML = "";
+  const vals = Object.values(presence).filter(d => d && d.device_id !== deviceId);
+  if (targetDeviceId && !vals.some(d => d.device_id === targetDeviceId)) {
+    targetDeviceId = "";
+  }
+
+  const allPill = document.createElement("span");
+  allPill.className = "pill" + (targetDeviceId === "" ? " active" : "");
+  allPill.textContent = "All Devices";
+  allPill.onclick = () => { targetDeviceId = ""; renderPresence(); };
+  bar.appendChild(allPill);
+
+  for (const d of vals) {
+    const bat = (typeof d.bat === "number" && d.bat >= 0) ? ` • ${d.bat}%${d.chg ? " ⚡" : ""}` : "";
+    const p = document.createElement("span");
+    p.className = "pill" + (targetDeviceId === d.device_id ? " active" : "");
+    p.textContent = `${d.name || d.device_id} (${d.role || "PEER"})${bat}`;
+    p.onclick = () => {
+      targetDeviceId = (targetDeviceId === d.device_id) ? "" : d.device_id;
+      renderPresence();
+    };
+    bar.appendChild(p);
+  }
 }
 
 async function deriveKey(secret, roomId) {
@@ -153,16 +202,19 @@ function addClipCard(meta, env) {
     const mime = isPng ? "image/png" : (isJpg ? "image/jpeg" : "image/webp");
     const ext = isPng ? "png" : (isJpg ? "jpg" : "webp");
     const src = `data:${mime};base64,` + env.body;
-    div.innerHTML = `<div class="clip-meta"><span>${meta} • IMAGE</span><a download="clipSYNC.${ext}" href="${src}"><button style="padding:4px 10px;font-size:12px">Download</button></a></div><img src="${src}" />`;
+    div.innerHTML = `<div class="clip-meta"><span></span><a download="clipSYNC.${ext}" href="${src}"><button style="padding:4px 10px;font-size:12px">Download</button></a></div><img src="${src}" />`;
+    div.querySelector(".clip-meta span").textContent = meta + " • IMAGE";
   } else {
     const urlMatch = env.body.match(/https?:\/\/[^\s<>"')\]]+/i);
     div.innerHTML = `<div class="clip-meta"><span></span><div class="row">
       ${urlMatch ? `<button class="sec btn-open" style="padding:4px 10px;font-size:12px">Open</button>` : ""}
+      <button class="sec btn-resend" style="padding:4px 10px;font-size:12px">Resend</button>
       <button class="btn-copy" style="padding:4px 10px;font-size:12px">Copy</button></div></div>
       <div class="clip-body"></div>`;
     div.querySelector(".clip-meta span").textContent = meta + (env.ghostSec ? " • GHOST " + env.ghostSec + "s" : "");
     div.querySelector(".clip-body").textContent = env.body;
     if (urlMatch) div.querySelector(".btn-open").onclick = () => window.open(urlMatch[0], "_blank", "noopener,noreferrer");
+    div.querySelector(".btn-resend").onclick = () => pushEnvelope({ v: 2, type: "text", body: env.body, ghostSec: 0, senderName: "PC Browser" }, true, true);
     div.querySelector(".btn-copy").onclick = () => navigator.clipboard.writeText(env.body);
   }
   list.prepend(div);
@@ -170,7 +222,7 @@ function addClipCard(meta, env) {
 }
 
 function connectFromPair() {
-  const raw = document.getElementById("pairInput").value.trim().replace(/^clipsync:\/\//, "");
+  const raw = document.getElementById("pairInput").value.trim().replace(/^(?:CLIPSYNC_PAIR:|clipsync:\/\/)/, "");
   try {
     cfg = JSON.parse(atob(raw));
     localStorage.setItem("clipsync_pair", document.getElementById("pairInput").value.trim());
@@ -230,7 +282,14 @@ function startSocket() {
         if (!plain) return;
         const env = decodeEnvelope(plain);
         if (env.target && env.target !== deviceId) return;
-        if (env.type === "cmd_ring" || env.type === "cmd_snap") return;
+        if (env.type === "note") {
+          const box = document.getElementById("scratchpadBox");
+          if (document.activeElement !== box) box.value = env.body;
+          localStorage.setItem("clipsync_note", env.body);
+          document.getElementById("noteMeta").textContent = `Updated by ${env.senderName || rec.sender_role} • ${new Date().toLocaleTimeString()}`;
+          return;
+        }
+        if (env.type === "cmd_ring" || env.type === "cmd_snap" || env.type === "cmd_pull_clip" || env.type === "cmd_type_text") return;
         const from = env.senderName || rec.sender_role;
         addClipCard(`FROM ${from} • ${new Date().toLocaleTimeString()}`, env);
         if (env.type === "handoff" && document.getElementById("autoOpenChk").checked) {
@@ -243,12 +302,17 @@ function startSocket() {
   ws.onclose = () => setStatus("", "Disconnected");
 }
 
-async function pushEnvelope(env) {
+async function pushEnvelope(env, showCard = true, forceUnique = false) {
   if (!cfg) return alert("Connect first");
   const role = document.getElementById("roleSelect").value;
+  if (targetDeviceId && !env.target && env.type !== "note") {
+    env.target = targetDeviceId;
+  }
   const raw = JSON.stringify(env);
   const payload = await encryptText(raw, cfg.s, cfg.r);
-  const clip_hash = await sha256(env.body);
+  const isUniqueCmd = forceUnique || env.type.startsWith("cmd_") || env.type === "note";
+  const hashInput = isUniqueCmd ? `${env.type}:${env.body}:${Date.now()}:${Math.random()}` : env.body;
+  const clip_hash = await sha256(hashInput);
   const headers = { "apikey": cfg.k, "Content-Type": "application/json", "Prefer": "return=minimal" };
   if (cfg.k.startsWith("eyJ")) headers["Authorization"] = "Bearer " + cfg.k;
   const res = await fetch(`${cfg.u.replace(/\/$/, "")}/rest/v1/clips`, {
@@ -256,7 +320,11 @@ async function pushEnvelope(env) {
     body: JSON.stringify({ room_id: cfg.r, sender_id: deviceId, sender_role: role, payload, clip_hash })
   });
   if (res.ok) {
-    addClipCard(`SENT (${role}) • ${new Date().toLocaleTimeString()}`, env);
+    if (showCard) {
+      const targetTag = env.target ? " [TARGET]" : "";
+      const typeTag = env.type === "cmd_type_text" ? " • TYPE" : "";
+      addClipCard(`SENT (${role})${targetTag}${typeTag} • ${new Date().toLocaleTimeString()}`, env);
+    }
   } else {
     alert("Send failed: HTTP " + res.status);
   }
@@ -268,6 +336,13 @@ async function sendTextNow(type) {
   const ghostSec = (type === "text" && document.getElementById("ghostChk").checked) ? 30 : 0;
   await pushEnvelope({ v: 2, type, body: text, ghostSec, senderName: "PC Browser" });
   document.getElementById("sendBox").value = "";
+}
+
+async function syncScratchpadNow() {
+  const note = document.getElementById("scratchpadBox").value;
+  localStorage.setItem("clipsync_note", note);
+  await pushEnvelope({ v: 2, type: "note", body: note, ghostSec: 0, senderName: "PC Browser" }, false);
+  document.getElementById("noteMeta").textContent = `Synced • ${new Date().toLocaleTimeString()}`;
 }
 
 // Paste image directly into textarea on PC to send to Phone!
@@ -293,6 +368,8 @@ document.getElementById("sendBox").addEventListener("paste", async (e) => {
 });
 
 window.onload = () => {
+  const savedNote = localStorage.getItem("clipsync_note");
+  if (savedNote !== null) document.getElementById("scratchpadBox").value = savedNote;
   const saved = localStorage.getItem("clipsync_pair");
   if (saved) { document.getElementById("pairInput").value = saved; connectFromPair(); }
 };

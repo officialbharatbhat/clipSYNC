@@ -1,5 +1,5 @@
 <resources>
     <string name="app_name">clipSYNC</string>
-    <string name="tile_label">Send Clip</string>
+    <string name="power_tile_label">clipSYNC</string>
     <string name="accessibility_desc">Detects Copy actions so clipSYNC can automatically sync your clipboard across devices.</string>
 </resources>

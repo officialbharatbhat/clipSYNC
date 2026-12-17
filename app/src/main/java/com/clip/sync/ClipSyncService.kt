@@ -2,6 +2,9 @@ package com.clip.sync
 
 import android.app.AlarmManager
 import android.app.Notification
+import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
+import android.app.KeyguardManager
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
@@ -15,6 +18,7 @@ import android.content.pm.ServiceInfo
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.Uri
+import android.provider.MediaStore
 import android.os.Build
 import android.os.Handler
 import android.os.IBinder
@@ -47,6 +51,7 @@ class ClipSyncService : Service() {
     companion object {
         const val ACTION_START = "com.clip.sync.START"
         const val ACTION_STOP = "com.clip.sync.STOP"
+        const val ACTION_KEEPALIVE = "com.clip.sync.KEEPALIVE"
         const val ACTION_SEND_TEXT = "com.clip.sync.SEND_TEXT"
         const val ACTION_SEND_IMAGE = "com.clip.sync.SEND_IMAGE"
         const val ACTION_SEND_HANDOFF = "com.clip.sync.SEND_HANDOFF"
@@ -55,11 +60,14 @@ class ClipSyncService : Service() {
         const val ACTION_SEND_NOTE = "com.clip.sync.SEND_NOTE"
         const val ACTION_SEND_RING = "com.clip.sync.SEND_RING"
         const val ACTION_SEND_SNAP = "com.clip.sync.SEND_SNAP"
+        const val ACTION_SEND_PULL_CLIP = "com.clip.sync.SEND_PULL_CLIP"
+        const val ACTION_SEND_TYPE_TEXT = "com.clip.sync.SEND_TYPE_TEXT"
         const val ACTION_STOP_RING = "com.clip.sync.STOP_RING"
         const val ACTION_PANIC_WIPE = "com.clip.sync.PANIC_WIPE"
         const val ACTION_STATE_CHANGED = "com.clip.sync.STATE_CHANGED"
         const val EXTRA_TEXT = "extra_text"
         const val EXTRA_TARGET_ID = "extra_target_id"
+        const val EXTRA_FORCE_RESEND = "extra_force_resend"
 
         // 6 Independent Topic Notification Channels
         const val CHANNEL_BG_STATUS = "clipsync_ch_bg_status"
@@ -99,6 +107,18 @@ class ClipSyncService : Service() {
             ContextCompat.startForegroundService(context, i)
         }
 
+        fun cancelKeepalive(context: Context) {
+            try {
+                val am = context.getSystemService(Context.ALARM_SERVICE) as? AlarmManager ?: return
+                val i = Intent(context.applicationContext, ClipSyncService::class.java).apply { action = ACTION_KEEPALIVE }
+                val pi = PendingIntent.getForegroundService(
+                    context.applicationContext, 9001, i, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+                )
+                am.cancel(pi)
+            } catch (_: Exception) {
+            }
+        }
+
         fun stop(context: Context) {
             val i = Intent(context, ClipSyncService::class.java).apply { action = ACTION_STOP }
             context.startService(i)
@@ -110,10 +130,29 @@ class ClipSyncService : Service() {
             context.startService(i)
         }
 
-        fun sendText(context: Context, text: String) {
+        fun sendText(context: Context, text: String, targetDeviceId: String? = null, forceResend: Boolean = false) {
             val i = Intent(context, ClipSyncService::class.java).apply {
                 action = ACTION_SEND_TEXT
                 putExtra(EXTRA_TEXT, text)
+                if (!targetDeviceId.isNullOrBlank()) putExtra(EXTRA_TARGET_ID, targetDeviceId)
+                if (forceResend) putExtra(EXTRA_FORCE_RESEND, true)
+            }
+            ContextCompat.startForegroundService(context, i)
+        }
+
+        fun requestPullClip(context: Context, targetDeviceId: String) {
+            val i = Intent(context, ClipSyncService::class.java).apply {
+                action = ACTION_SEND_PULL_CLIP
+                putExtra(EXTRA_TARGET_ID, targetDeviceId)
+            }
+            ContextCompat.startForegroundService(context, i)
+        }
+
+        fun sendRemoteType(context: Context, text: String, targetDeviceId: String) {
+            val i = Intent(context, ClipSyncService::class.java).apply {
+                action = ACTION_SEND_TYPE_TEXT
+                putExtra(EXTRA_TEXT, text)
+                putExtra(EXTRA_TARGET_ID, targetDeviceId)
             }
             ContextCompat.startForegroundService(context, i)
         }
@@ -199,8 +238,31 @@ class ClipSyncService : Service() {
     private var lastConnectedRoom = ""
     private var lastConnectedKey = ""
     private val isDrainingQueue = AtomicBoolean(false)
+    @Volatile private var pendingLockClipboardText: String? = null
+    private val processedHashes = ConcurrentHashMap<String, Long>()
+
+    private fun isHashRecentlyProcessed(hash: String, now: Long = System.currentTimeMillis()): Boolean {
+        if (hash.isBlank()) return false
+        val ts = processedHashes[hash] ?: return false
+        if (now - ts < 150_000L) return true
+        processedHashes.remove(hash)
+        return false
+    }
+
+    private fun markHashProcessed(hash: String, now: Long = System.currentTimeMillis()): Boolean {
+        if (hash.isBlank()) return true
+        val prev = processedHashes[hash]
+        if (prev != null && (now - prev) < 150_000L) return false
+        processedHashes[hash] = now
+        if (processedHashes.size > 120) {
+            val cutoff = now - 150_000L
+            processedHashes.entries.removeIf { it.value < cutoff }
+        }
+        return true
+    }
 
     private val clipListener = ClipboardManager.OnPrimaryClipChangedListener {
+        if (prefs.receiveOnly) return@OnPrimaryClipChangedListener
         try {
             val clip = clipboardManager.primaryClip ?: return@OnPrimaryClipChangedListener
             if (clip.itemCount == 0) return@OnPrimaryClipChangedListener
@@ -249,10 +311,62 @@ class ClipSyncService : Service() {
     private val screenReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
             if (!isRunning || !prefs.serviceEnabled || !prefs.isConfigured()) return
+            if (intent.action == Intent.ACTION_USER_PRESENT) {
+                val pending = pendingLockClipboardText
+                if (pending != null && prefs.autoCopy) {
+                    pendingLockClipboardText = null
+                    mainHandler.post {
+                        try {
+                            markLocallyApplied(pending)
+                            clipboardManager.setPrimaryClip(ClipData.newPlainText("clipSYNC", pending))
+                        } catch (_: Exception) {
+                        }
+                    }
+                }
+            }
             if (prefs.lanTurbo) lanSync.pingNow()
             if (!isConnected) {
                 reconnectAttempt = 0
                 connectNow(force = true, silent = true)
+            } else {
+                catchUpMissedClips()
+            }
+        }
+    }
+
+    private fun scheduleKeepaliveAlarm() {
+        try {
+            val am = getSystemService(Context.ALARM_SERVICE) as? AlarmManager ?: return
+            val i = Intent(this, ClipSyncService::class.java).apply { action = ACTION_KEEPALIVE }
+            val pi = PendingIntent.getForegroundService(
+                this, 9001, i, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+            val triggerAt = SystemClock.elapsedRealtime() + 45_000L
+            am.setAndAllowWhileIdle(AlarmManager.ELAPSED_REALTIME_WAKEUP, triggerAt, pi)
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun cancelKeepaliveAlarm() {
+        try {
+            val am = getSystemService(Context.ALARM_SERVICE) as? AlarmManager ?: return
+            val i = Intent(this, ClipSyncService::class.java).apply { action = ACTION_KEEPALIVE }
+            val pi = PendingIntent.getForegroundService(
+                this, 9001, i, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+            am.cancel(pi)
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun catchUpMissedClips() {
+        if (!prefs.isConfigured() || !isRunning || !prefs.serviceEnabled) return
+        scope.launch(Dispatchers.IO) {
+            val recent = supabase.fetchRecentClips(prefs.supabaseUrl, prefs.supabaseKey, prefs.roomId, limit = 3)
+            for (clip in recent) {
+                if (clip.senderId == prefs.deviceId) continue
+                if (isHashRecentlyProcessed(clip.clipHash)) continue
+                handleIncoming(clip)
             }
         }
     }
@@ -281,7 +395,7 @@ class ClipSyncService : Service() {
             if (!isRunning || !prefs.serviceEnabled || !prefs.autoSyncScreenshots || !prefs.isConfigured()) return@ScreenshotObserver
             val b64 = ClipImageHelper.encodeUriOriginal(applicationContext, uri, allowLargeLan = lanDevices.isNotEmpty())
             if (!b64.isNullOrEmpty()) {
-                uploadEnvelope(ClipEnvelope.TYPE_IMAGE, b64)
+                uploadEnvelope(ClipEnvelope.TYPE_IMAGE, b64, sourceImageUri = uri)
             }
         }
 
@@ -300,6 +414,7 @@ class ClipSyncService : Service() {
         } catch (_: Exception) {
         }
         startWatchdog()
+        scheduleKeepaliveAlarm()
     }
 
     private fun startWatchdog() {
@@ -322,6 +437,24 @@ class ClipSyncService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
+            ACTION_KEEPALIVE -> {
+                ensureForeground()
+                if (isRunning && prefs.serviceEnabled && !prefs.deepFreezeActive && prefs.isConfigured()) {
+                    acquireBriefWakeLock(4_000L)
+                    scheduleKeepaliveAlarm()
+                    if (!isConnected) {
+                        connectNow(force = true, silent = true)
+                    } else {
+                        catchUpMissedClips()
+                    }
+                    if (prefs.lanTurbo) lanSync.pingNow()
+                    return START_STICKY
+                } else {
+                    cancelKeepalive(this)
+                    stopSelf()
+                    return START_NOT_STICKY
+                }
+            }
             ACTION_STOP -> {
                 prefs.serviceEnabled = false
                 isRunning = false
@@ -380,18 +513,43 @@ class ClipSyncService : Service() {
                 return if (wasRunning) START_STICKY else START_NOT_STICKY
             }
             ACTION_SEND_TEXT -> {
-                prefs.serviceEnabled = true
+                prefs.setServicePowerState(enabled = true, frozen = false)
                 isRunning = true
                 ensureForeground()
                 val raw = intent.getStringExtra(EXTRA_TEXT)?.trim()
+                val explicitTarget = intent.getStringExtra(EXTRA_TARGET_ID)
+                val forceResend = intent.getBooleanExtra(EXTRA_FORCE_RESEND, false)
                 if (!raw.isNullOrEmpty()) {
-                    uploadEnvelope(ClipEnvelope.TYPE_TEXT, raw)
+                    uploadEnvelope(ClipEnvelope.TYPE_TEXT, raw, explicitTargetId = explicitTarget, forceResend = forceResend)
                 }
                 if (!isConnected) connectNow(force = false)
                 return START_STICKY
             }
+            ACTION_SEND_PULL_CLIP -> {
+                val wasRunning = isRunning
+                ensureForeground()
+                val targetId = intent.getStringExtra(EXTRA_TARGET_ID).orEmpty()
+                if (prefs.isConfigured()) {
+                    uploadEnvelope(ClipEnvelope.TYPE_CMD_PULL_CLIP, "pull", explicitTargetId = targetId)
+                    return START_STICKY
+                }
+                if (!wasRunning) stopSelf()
+                return if (wasRunning) START_STICKY else START_NOT_STICKY
+            }
+            ACTION_SEND_TYPE_TEXT -> {
+                val wasRunning = isRunning
+                ensureForeground()
+                val raw = intent.getStringExtra(EXTRA_TEXT)?.trim().orEmpty()
+                val targetId = intent.getStringExtra(EXTRA_TARGET_ID).orEmpty()
+                if (prefs.isConfigured() && raw.isNotEmpty()) {
+                    uploadEnvelope(ClipEnvelope.TYPE_CMD_TYPE_TEXT, raw, explicitTargetId = targetId)
+                    return START_STICKY
+                }
+                if (!wasRunning) stopSelf()
+                return if (wasRunning) START_STICKY else START_NOT_STICKY
+            }
             ACTION_SEND_HANDOFF -> {
-                prefs.serviceEnabled = true
+                prefs.setServicePowerState(enabled = true, frozen = false)
                 isRunning = true
                 ensureForeground()
                 val raw = intent.getStringExtra(EXTRA_TEXT)?.trim()
@@ -402,7 +560,7 @@ class ClipSyncService : Service() {
                 return START_STICKY
             }
             ACTION_SEND_OTP -> {
-                prefs.serviceEnabled = true
+                prefs.setServicePowerState(enabled = true, frozen = false)
                 isRunning = true
                 ensureForeground()
                 val otp = intent.getStringExtra(EXTRA_TEXT)?.trim()
@@ -413,37 +571,43 @@ class ClipSyncService : Service() {
                 return START_STICKY
             }
             ACTION_SEND_NOTE -> {
-                prefs.serviceEnabled = true
+                prefs.setServicePowerState(enabled = true, frozen = false)
                 isRunning = true
                 ensureForeground()
                 val note = intent.getStringExtra(EXTRA_TEXT).orEmpty()
                 prefs.scratchpadText = note
-                uploadEnvelope(ClipEnvelope.TYPE_NOTE, note)
+                uploadEnvelope(ClipEnvelope.TYPE_NOTE, note, explicitTargetId = "")
                 if (!isConnected) connectNow(force = false)
                 return START_STICKY
             }
             ACTION_SEND_RING -> {
+                val wasRunning = isRunning
+                ensureForeground()
                 if (prefs.isConfigured()) {
-                    ensureForeground()
                     val tid = intent.getStringExtra(EXTRA_TARGET_ID).orEmpty()
                     uploadEnvelope(ClipEnvelope.TYPE_CMD_RING, "ring", explicitTargetId = tid)
+                    return START_STICKY
                 }
-                return START_STICKY
+                if (!wasRunning) stopSelf()
+                return if (wasRunning) START_STICKY else START_NOT_STICKY
             }
             ACTION_SEND_SNAP -> {
+                val wasRunning = isRunning
+                ensureForeground()
                 if (prefs.isConfigured()) {
-                    ensureForeground()
                     val tid = intent.getStringExtra(EXTRA_TARGET_ID).orEmpty()
                     uploadEnvelope(ClipEnvelope.TYPE_CMD_SNAP, "snap", explicitTargetId = tid)
+                    return START_STICKY
                 }
-                return START_STICKY
+                if (!wasRunning) stopSelf()
+                return if (wasRunning) START_STICKY else START_NOT_STICKY
             }
             ACTION_STOP_RING -> {
                 stopActiveRing()
                 return START_STICKY
             }
             ACTION_SEND_IMAGE -> {
-                prefs.serviceEnabled = true
+                prefs.setServicePowerState(enabled = true, frozen = false)
                 isRunning = true
                 ensureForeground()
                 val b64 = pendingImageUploadB64
@@ -460,7 +624,7 @@ class ClipSyncService : Service() {
                     updateState(false, "Configure API Key & Room")
                     return START_STICKY
                 }
-                prefs.serviceEnabled = true
+                prefs.setServicePowerState(enabled = true, frozen = false)
                 isRunning = true
                 ensureForeground()
                 connectNow(force = false)
@@ -471,7 +635,7 @@ class ClipSyncService : Service() {
 
     override fun onTaskRemoved(rootIntent: Intent?) {
         super.onTaskRemoved(rootIntent)
-        if (prefs.serviceEnabled && prefs.isConfigured()) {
+        if (!prefs.deepFreezeActive && prefs.serviceEnabled && prefs.isConfigured()) {
             try {
                 val restartIntent = Intent(applicationContext, ClipSyncService::class.java).apply {
                     action = ACTION_START
@@ -503,12 +667,12 @@ class ClipSyncService : Service() {
     }
 
     private fun syncRootWatcher() {
-        if (prefs.autoSyncScreenshots && prefs.serviceEnabled && prefs.isConfigured()) {
+        if (!prefs.receiveOnly && prefs.autoSyncScreenshots && prefs.serviceEnabled && prefs.isConfigured()) {
             screenshotObserver.start()
         } else {
             screenshotObserver.stop()
         }
-        if (prefs.autoCapture && prefs.serviceEnabled && prefs.isConfigured()) {
+        if (!prefs.receiveOnly && prefs.autoCapture && prefs.serviceEnabled && prefs.isConfigured()) {
             rootWatcher.start {
                 if (!prefs.autoCapture || isRecentlyApplied(2_500L)) return@start
                 mainHandler.post {
@@ -583,6 +747,7 @@ class ClipSyncService : Service() {
         }
         lastConnectedRoom = prefs.roomId
         lastConnectedKey = prefs.supabaseKey
+        scheduleKeepaliveAlarm()
         reconnectJob?.cancel()
         if (!silent) updateState(false, "Connecting...")
         supabase.connectRealtime(
@@ -600,6 +765,7 @@ class ClipSyncService : Service() {
                     reconnectAttempt = 0
                     consecutiveDisconnects = 0
                     drainOfflineQueue()
+                    catchUpMissedClips()
                     updateState(true, detail)
                 } else if (detail == "Reconnecting...") {
                     consecutiveDisconnects++
@@ -698,10 +864,10 @@ class ClipSyncService : Service() {
         }
     }
 
-    private fun uploadEnvelope(requestedType: String, rawBody: String, explicitTargetId: String? = null, forceGhostSec: Int = 0) {
+    private fun uploadEnvelope(requestedType: String, rawBody: String, explicitTargetId: String? = null, forceGhostSec: Int = 0, sourceImageUri: Uri? = null, forceResend: Boolean = false) {
         if (!prefs.isConfigured()) return
 
-        val body = if (requestedType != ClipEnvelope.TYPE_IMAGE && prefs.cleanUrls) {
+        val body = if (requestedType != ClipEnvelope.TYPE_IMAGE && requestedType != ClipEnvelope.TYPE_CMD_TYPE_TEXT && prefs.cleanUrls) {
             ClipSmartParser.cleanUrlsInText(rawBody)
         } else {
             rawBody
@@ -724,16 +890,25 @@ class ClipSyncService : Service() {
             }
         }
 
+        val isRemoteCmd = finalType == ClipEnvelope.TYPE_CMD_RING ||
+            finalType == ClipEnvelope.TYPE_CMD_SNAP ||
+            finalType == ClipEnvelope.TYPE_CMD_PULL_CLIP ||
+            finalType == ClipEnvelope.TYPE_CMD_TYPE_TEXT
         val rawHash = SyncCrypto.sha256(rawBody)
-        val hash = SyncCrypto.sha256(body)
         val now = System.currentTimeMillis()
-        if (requestedType != ClipEnvelope.TYPE_IMAGE &&
+        val isUniqueEvent = isRemoteCmd || finalType == ClipEnvelope.TYPE_NOTE || forceResend
+        val hash = if (isUniqueEvent) {
+            SyncCrypto.sha256("$finalType:$now:${UUID.randomUUID()}")
+        } else {
+            SyncCrypto.sha256(body)
+        }
+        if (requestedType != ClipEnvelope.TYPE_IMAGE && !isUniqueEvent &&
             (hash == lastAppliedHash || rawHash == lastAppliedHash) &&
             (now - lastAppliedAt) < 5_000L
         ) {
             return
         }
-        if (finalType != ClipEnvelope.TYPE_IMAGE) {
+        if (finalType != ClipEnvelope.TYPE_IMAGE && !isRemoteCmd && finalType != ClipEnvelope.TYPE_NOTE) {
             markLocallyApplied(body)
         }
 
@@ -752,6 +927,11 @@ class ClipSyncService : Service() {
             // 1. Smart LAN-First Direct TCP (works for BOTH text & screenshots on same Wi-Fi, 0 Supabase SQL used!)
             var lanDelivered = 0
             if (prefs.lanTurbo) {
+                for (d in onlineDevices) {
+                    if (d.deviceId != prefs.deviceId && d.lanIp.isNotBlank()) {
+                        lanSync.registerPresencePeer(d.deviceId, d.name, d.role, d.lanIp, d.batteryPct, d.isCharging)
+                    }
+                }
                 lanDelivered = lanSync.sendDirectOverLan(
                     roomId = prefs.roomId,
                     senderId = prefs.deviceId,
@@ -765,16 +945,24 @@ class ClipSyncService : Service() {
             }
 
             // Check if any intended online peer is on a DIFFERENT network (not reachable on LAN)
+            val resolvedTarget = explicitTargetId ?: prefs.targetDeviceId
             val needsCloudForRemotePeer = onlineDevices.any { d ->
                 d.deviceId != prefs.deviceId &&
                     !lanSync.hasPeer(d.deviceId) &&
-                    ((explicitTargetId ?: prefs.targetDeviceId).isBlank() || (explicitTargetId ?: prefs.targetDeviceId) == d.deviceId) &&
-                    !(prefs.targetDeviceId.isBlank() && prefs.syncMode == Prefs.MODE_HUB && prefs.deviceRole == Prefs.ROLE_SECONDARY && d.role != Prefs.ROLE_PRIMARY)
+                    (resolvedTarget.isBlank() || resolvedTarget == d.deviceId) &&
+                    !(resolvedTarget.isBlank() && prefs.syncMode == Prefs.MODE_HUB && prefs.deviceRole == Prefs.ROLE_SECONDARY && d.role != Prefs.ROLE_PRIMARY)
+            }
+
+            if (lanDelivered > 0) {
+                prefs.recordLanSync(encrypted.length)
             }
 
             // Skip Supabase completely when delivered over LAN and no remote cross-network peer needs it!
             if (lanDelivered > 0 && !needsCloudForRemotePeer) {
-                if (ghostSec == 0 && finalType != ClipEnvelope.TYPE_NOTE && finalType != ClipEnvelope.TYPE_CMD_RING && finalType != ClipEnvelope.TYPE_CMD_SNAP) {
+                if (sourceImageUri != null && prefs.autoDeleteScreenshots) {
+                    deleteSourceScreenshot(sourceImageUri)
+                }
+                if (ghostSec == 0 && finalType != ClipEnvelope.TYPE_NOTE && !isRemoteCmd) {
                     prefs.addHistory(
                         ClipItem(
                             text = if (finalType == ClipEnvelope.TYPE_IMAGE) ClipImageHelper.makeHistoryThumb(body) else body,
@@ -807,8 +995,14 @@ class ClipSyncService : Service() {
                 encryptedPayload = cloudEncrypted,
                 clipHash = hash
             )
+            if (result.isSuccess) {
+                prefs.recordCloudSync()
+                if (sourceImageUri != null && prefs.autoDeleteScreenshots) {
+                    deleteSourceScreenshot(sourceImageUri)
+                }
+            }
             if (result.isSuccess || lanDelivered > 0) {
-                if (ghostSec == 0 && finalType != ClipEnvelope.TYPE_NOTE && finalType != ClipEnvelope.TYPE_CMD_RING && finalType != ClipEnvelope.TYPE_CMD_SNAP) {
+                if (ghostSec == 0 && finalType != ClipEnvelope.TYPE_NOTE && !isRemoteCmd) {
                     prefs.addHistory(
                         ClipItem(
                             text = if (finalType == ClipEnvelope.TYPE_IMAGE) ClipImageHelper.makeHistoryThumb(body) else body,
@@ -844,7 +1038,7 @@ class ClipSyncService : Service() {
         val plainRaw = SyncCrypto.decrypt(incoming.encryptedPayload, prefs.secretKey, prefs.roomId)
             ?: return
         val env = ClipEnvelope.decode(plainRaw)
-        if (env.body.isBlank()) return
+        if (env.type != ClipEnvelope.TYPE_NOTE && env.body.isBlank()) return
 
         if (env.targetDeviceId.isNotBlank() && env.targetDeviceId != prefs.deviceId) {
             return
@@ -857,7 +1051,10 @@ class ClipSyncService : Service() {
             return
         }
 
-        acquireBriefWakeLock(5_000L)
+        if (!markHashProcessed(incoming.clipHash, now)) {
+            return
+        }
+        acquireBriefWakeLock(6_000L)
 
         // 1. Live Scratchpad Note sync (silent, no clipboard overwrite!)
         if (env.type == ClipEnvelope.TYPE_NOTE) {
@@ -869,6 +1066,58 @@ class ClipSyncService : Service() {
         // 2. Remote Ring ("Find My Other Phone")
         if (env.type == ClipEnvelope.TYPE_CMD_RING) {
             triggerRemoteRing(env.senderName.ifBlank { incoming.senderRole })
+            return
+        }
+
+        // 3a. Remote Grab Clipboard ("Pull Clip" from this device back to requester)
+        if (env.type == ClipEnvelope.TYPE_CMD_PULL_CLIP) {
+            mainHandler.post {
+                try {
+                    val clip = clipboardManager.primaryClip
+                    val directText = if (clip != null && clip.itemCount > 0) {
+                        clip.getItemAt(0).coerceToText(this)?.toString()?.trim()
+                    } else null
+                    if (!directText.isNullOrEmpty()) {
+                        uploadEnvelope(ClipEnvelope.TYPE_TEXT, directText, explicitTargetId = incoming.senderId)
+                    } else {
+                        val i = Intent(applicationContext, ClipGrabActivity::class.java).apply {
+                            addFlags(
+                                Intent.FLAG_ACTIVITY_NEW_TASK or
+                                    Intent.FLAG_ACTIVITY_CLEAR_TOP or
+                                    Intent.FLAG_ACTIVITY_NO_ANIMATION
+                            )
+                            putExtra(ClipGrabActivity.EXTRA_SILENT, true)
+                            putExtra(ClipGrabActivity.EXTRA_TARGET_ID, incoming.senderId)
+                        }
+                        startActivity(i)
+                    }
+                } catch (_: Exception) {
+                }
+            }
+            return
+        }
+
+        // 3b. Remote Auto-Type ("Send & Type" into active input box via root / Accessibility)
+        if (env.type == ClipEnvelope.TYPE_CMD_TYPE_TEXT) {
+            val sender = env.senderName.ifBlank { incoming.senderRole }
+            scope.launch(Dispatchers.IO) {
+                acquireBriefWakeLock(5_000L)
+                val ok = RootHelper.injectText(env.body) || ClipAccessibilityService.pasteIntoFocusedNode(env.body)
+                mainHandler.post {
+                    if (!ok) {
+                        try {
+                            markLocallyApplied(env.body)
+                            clipboardManager.setPrimaryClip(ClipData.newPlainText("clipSYNC", env.body))
+                        } catch (_: Exception) {
+                        }
+                    }
+                    Toast.makeText(
+                        applicationContext,
+                        if (ok) "Typed from $sender" else "Copied from $sender (tap box & paste)",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                }
+            }
             return
         }
 
@@ -919,6 +1168,10 @@ class ClipSyncService : Service() {
                     clipboardManager.setPrimaryClip(ClipData.newPlainText("clipSYNC", env.body))
                 } catch (_: Exception) {
                 }
+                val km = getSystemService(Context.KEYGUARD_SERVICE) as? KeyguardManager
+                if (km?.isKeyguardLocked == true) {
+                    pendingLockClipboardText = env.body
+                }
             }
             if (env.type == ClipEnvelope.TYPE_TEXT && prefs.autoTypeOtp) {
                 val otp = ClipSmartParser.extractOtp(env.body)
@@ -932,7 +1185,7 @@ class ClipSyncService : Service() {
                 showIncomingNotification(env, incoming.senderRole, savedImageUri)
             } else -1
 
-            if (prefs.showPopup) {
+            if (prefs.showPopup && !prefs.isQuietHoursNow()) {
                 ClipOverlayPopup.show(this, env, incoming.senderRole)
             }
 
@@ -940,8 +1193,7 @@ class ClipSyncService : Service() {
                 val expectedText = env.body
                 mainHandler.postDelayed({
                     if (notifId != -1) notificationManager.cancel(notifId)
-                    stopActiveRing()
-        ClipOverlayPopup.dismiss(this)
+                    ClipOverlayPopup.dismiss(this)
                     try {
                         val current = clipboardManager.primaryClip
                             ?.takeIf { it.itemCount > 0 }
@@ -968,7 +1220,9 @@ class ClipSyncService : Service() {
             val bmp = ClipImageHelper.decodeBase64(env.body, maxDim = 900)
             val builder = NotificationCompat.Builder(this, CHANNEL_SCREENSHOTS)
                 .setSmallIcon(R.drawable.ic_copy)
-                .setPriority(NotificationCompat.PRIORITY_HIGH)
+                .setPriority(if (prefs.isQuietHoursNow()) NotificationCompat.PRIORITY_LOW else NotificationCompat.PRIORITY_HIGH)
+                .setSilent(prefs.isQuietHoursNow())
+                .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
                 .setAutoCancel(true)
 
             if (savedImageUri != null) {
@@ -1022,22 +1276,30 @@ class ClipSyncService : Service() {
             this, notifId * 10 + 1, copyIntent, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
+        val charCount = text.length
+        val wordCount = if (text.isBlank()) 0 else text.trim().split(Regex("\\s+")).size
+        val shortStats = "${wordCount}W • ${charCount}C"
+        val fullStats = "$wordCount ${if (wordCount == 1) "word" else "words"}, $charCount ${if (charCount == 1) "char" else "chars"}"
+
         val title = when {
-            env.ghostSec > 0 && smart.otp != null -> "clipSYNC • OTP ${smart.otp} (Ghost ${env.ghostSec}s)"
-            env.ghostSec > 0 -> "clipSYNC • Ghost (${env.ghostSec}s) from $sender"
-            env.type == ClipEnvelope.TYPE_HANDOFF -> "clipSYNC • Handoff Link ($sender)"
-            smart.otp != null -> "clipSYNC • OTP ${smart.otp} ($sender)"
-            smart.url != null -> "clipSYNC • Link ($sender)"
-            else -> "clipSYNC • From $sender"
+            env.ghostSec > 0 && smart.otp != null -> "OTP ${smart.otp} (Ghost ${env.ghostSec}s)"
+            env.ghostSec > 0 -> "Ghost (${env.ghostSec}s) • $sender ($fullStats)"
+            env.type == ClipEnvelope.TYPE_HANDOFF -> "Handoff Link • $sender"
+            smart.otp != null -> "OTP ${smart.otp} • $sender"
+            smart.url != null -> "Link • $sender ($fullStats)"
+            else -> "From $sender • $fullStats"
         }
 
         val preview = text.replace("\n", " ").take(140)
         val builder = NotificationCompat.Builder(this, channelId)
             .setSmallIcon(R.drawable.ic_copy)
             .setContentTitle(title)
+            .setSubText(shortStats)
             .setContentText(preview)
             .setStyle(NotificationCompat.BigTextStyle().bigText(text.take(400)))
-            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setPriority(if (prefs.isQuietHoursNow()) NotificationCompat.PRIORITY_LOW else NotificationCompat.PRIORITY_HIGH)
+            .setSilent(prefs.isQuietHoursNow())
+            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
             .setCategory(NotificationCompat.CATEGORY_MESSAGE)
             .setAutoCancel(true)
 
@@ -1073,6 +1335,24 @@ class ClipSyncService : Service() {
                     this, notifId * 10 + 6, typeIntent, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
                 )
                 builder.addAction(R.drawable.ic_send, "Type Now", typePi)
+            } else if (smart.phone != null) {
+                val digits = smart.phone.filter { it.isDigit() }
+                val waDigits = if (digits.length == 10) "91$digits" else digits
+                val waIntent = Intent(Intent.ACTION_VIEW, Uri.parse("https://wa.me/$waDigits")).apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                val waPi = PendingIntent.getActivity(
+                    this, notifId * 10 + 8, waIntent, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+                )
+                builder.addAction(R.drawable.ic_send, "WhatsApp", waPi)
+            } else if (smart.email != null) {
+                val mailIntent = Intent(Intent.ACTION_SENDTO, Uri.parse("mailto:${smart.email}")).apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                val mailPi = PendingIntent.getActivity(
+                    this, notifId * 10 + 9, mailIntent, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+                )
+                builder.addAction(R.drawable.ic_send, "Email", mailPi)
             } else if (smart.url != null) {
                 val openIntent = Intent(Intent.ACTION_VIEW, Uri.parse(smart.url)).apply {
                     addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
@@ -1136,6 +1416,7 @@ class ClipSyncService : Service() {
 
     private fun broadcastState() {
         sendBroadcast(Intent(ACTION_STATE_CHANGED).setPackage(packageName))
+        ClipPowerTileService.requestUpdate(this)
     }
 
     private fun createNotificationChannels() {
@@ -1252,12 +1533,34 @@ class ClipSyncService : Service() {
         }
     }
 
+    private fun deleteSourceScreenshot(uri: Uri) {
+        try {
+            val rows = contentResolver.delete(uri, null, null)
+            if (rows > 0) return
+        } catch (_: Exception) {
+        }
+        // Fallback for Android 11-17 Scoped Storage on SystemUI screenshots using root
+        try {
+            val proj = arrayOf(MediaStore.Images.Media.DATA)
+            contentResolver.query(uri, proj, null, null, null)?.use { c ->
+                if (c.moveToFirst()) {
+                    val path = c.getString(0)
+                    if (!path.isNullOrBlank()) {
+                        RootHelper.deleteFileAsRoot(path)
+                    }
+                }
+            }
+        } catch (_: Exception) {
+        }
+    }
+
     override fun onDestroy() {
         isRunning = false
         isConnected = false
         statusText = "Stopped"
         onlineDevices = emptyList()
         lanDevices = emptyList()
+        cancelKeepaliveAlarm()
         reconnectJob?.cancel()
         watchdogJob?.cancel()
         rootWatcher.stop()
@@ -1274,6 +1577,7 @@ class ClipSyncService : Service() {
         }
         stopActiveRing()
         ClipOverlayPopup.dismiss(this)
+        try { stopForeground(STOP_FOREGROUND_REMOVE) } catch (_: Exception) {}
         broadcastState()
         super.onDestroy()
     }

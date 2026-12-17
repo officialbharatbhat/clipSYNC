@@ -1,6 +1,9 @@
 package com.clip.sync
 
 import android.net.Uri
+import android.util.Base64
+import org.json.JSONArray
+import org.json.JSONObject
 
 data class SmartExtract(
     val url: String? = null,
@@ -17,6 +20,7 @@ object ClipSmartParser {
     private val UPI_REGEX = Regex("""(?<![A-Za-z0-9._%+-])([A-Za-z0-9._-]{2,64}@[a-zA-Z]{2,24})(?![A-Za-z0-9.-])""")
     private val IP_REGEX = Regex("""\b(?:(?:25[0-5]|2[0-4]\d|1?\d?\d)\.){3}(?:25[0-5]|2[0-4]\d|1?\d?\d)(?::\d{1,5})?\b""")
     private val PHONE_REGEX = Regex("""(?<!\d)(?:\+?\d{1,3}[\s-]?)?(?:[6-9]\d{9}|\d{3}[\s-]\d{3}[\s-]\d{4})(?!\d)""")
+    private val BASE64_TOKEN_REGEX = Regex("""^[A-Za-z0-9+/_-]{12,4096}={0,2}$""")
 
     private val PURE_OTP_REGEX = Regex("""^\d{4,8}$""")
     private val SPACED_OTP_REGEX = Regex("""^(\d{3})[-\s](\d{3})$""")
@@ -49,6 +53,67 @@ object ClipSmartParser {
     }
 
     fun extractUrl(text: String): String? = URL_REGEX.find(text.trim())?.value
+
+    fun extractAllUrls(text: String): List<String> {
+        return URL_REGEX.findAll(text).map { it.value }.distinct().toList()
+    }
+
+    fun prettyPrintJson(text: String): String? {
+        val t = text.trim()
+        if (t.length < 2 || t.length > 50_000) return null
+        return try {
+            when {
+                t.startsWith("{") && t.endsWith("}") -> JSONObject(t).toString(2)
+                t.startsWith("[") && t.endsWith("]") -> JSONArray(t).toString(2)
+                else -> null
+            }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    fun tryDecodeBase64(text: String): String? {
+        val t = text.trim()
+        if (!BASE64_TOKEN_REGEX.matches(t)) return null
+        if (t.all { it.isDigit() } || t.all { it.isLetter() }) return null
+        if (t.length % 4 == 1) return null
+        return try {
+            val normalized = t.replace('-', '+').replace('_', '/')
+            val padded = when (normalized.length % 4) {
+                2 -> "$normalized=="
+                3 -> "$normalized="
+                else -> normalized
+            }
+            val bytes = Base64.decode(padded, Base64.DEFAULT)
+            if (bytes.isEmpty()) return null
+            val decoded = String(bytes, Charsets.UTF_8)
+            if (decoded == t || decoded.contains('\uFFFD')) return null
+            val printable = decoded.count { ch ->
+                ch == '\n' || ch == '\r' || ch == '\t' || (ch.code in 32..126) || Character.isLetterOrDigit(ch)
+            }
+            if (printable.toFloat() / decoded.length < 0.88f) return null
+            decoded
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    fun toTitleCase(text: String): String {
+        val sb = StringBuilder(text.length)
+        var capNext = true
+        for (ch in text) {
+            if (ch.isWhitespace() || ch == '-' || ch == '_') {
+                sb.append(ch)
+                capNext = true
+            } else if (capNext) {
+                sb.append(ch.uppercaseChar())
+                capNext = false
+            } else {
+                sb.append(ch.lowercaseChar())
+            }
+        }
+        return sb.toString()
+    }
 
     fun extractEmail(text: String): String? = EMAIL_REGEX.find(text)?.value
 

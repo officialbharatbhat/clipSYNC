@@ -4,8 +4,16 @@
 
 Built for low-overhead background operation: when devices share the same Wi-Fi/LAN, clips and full-resolution screenshots transfer directly over local TCP with zero cloud database writes. When devices are on different networks, it seamlessly falls back to Supabase Realtime with AES-256-GCM encryption.
 
-## Features (v2.0)
+## Features (v3.3.7)
 
+- **1-Tap Deep Freeze QS Tile (Zero-Lag Gaming)**: Tap the **clipSYNC** Quick Settings tile before gaming to cleanly stop all services, kill `logcat`, unbind listeners, and terminate the app process (`0% CPU`, `0 MB RAM`, zero `InputDispatcher` or `MulticastLock` overhead). Tap again after gaming to resume instantly.
+- **1-Tap Pairing Bundle**: Export/import Supabase URL, API Key, Room ID, and E2E Secret Key in a single copy-paste string.
+- **Pinned Quick Snippets & Export**: Pin reusable templates that survive history clears, auto-clean old clips (`24h`/`7d`), and export history to `Downloads/*.txt`.
+- **Remote Grab Clipboard (`Pull Clip`)**: Remotely pull the current clipboard from another online device on demand.
+- **Quiet Hours, Sync Stats & Smart Chips**: Silent night schedule, LAN vs Cloud data-saved counter, optional screenshot auto-delete after sync, 1-tap Blocked Apps presets, plus WhatsApp, Call, Email, Clean, and Share chips.
+- **1-Tap Receive-Only Mode**: Toggle on your Primary phone to receive clips/OTPs/screenshots from other devices without auto-sending copies from your main device.
+- **Notification Word & Character Counter**: Incoming text notifications show live word & character counts in the header while copying only the clean text.
+- **Lock-Screen & Doze-Safe Sync**: 5-minute LAN peer retention, 45s Doze-safe keepalive, missed-clip catch-up, and automatic unlock clipboard re-apply.
 - **End-to-End Encryption**: PBKDF2-HMAC-SHA256 key derivation (`10,000` iterations, room-salted) + AES-256-GCM (`12`-byte IV, `128`-bit tag) compatible across Android, PC, and Web.
 - **Wi-Fi Direct LAN-First Sync**: Automatic UDP peer discovery (`48912`) + Presence LAN IP exchange + direct TCP transfer (`48913`, up to `16 MB` original PNG/JPG) with zero Supabase SQL quota usage on same Wi-Fi.
 - **True Background Auto-Copy (Android 10-17)**: Event-driven root `logcat` watcher (`ClipboardService`) + Accessibility Service support with zero idle polling.

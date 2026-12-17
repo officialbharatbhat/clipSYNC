@@ -1,6 +1,8 @@
 package com.clip.sync
 
 import android.app.Notification
+import android.content.ComponentName
+import android.content.Context
 import android.content.Intent
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
@@ -9,6 +11,21 @@ class ClipNotificationListener : NotificationListenerService() {
 
     companion object {
         @Volatile var isListenerConnected: Boolean = false
+        @Volatile private var instance: ClipNotificationListener? = null
+
+        fun unbindIfConnected() {
+            try {
+                instance?.requestUnbind()
+            } catch (_: Exception) {
+            }
+        }
+
+        fun rebindIfPossible(context: Context) {
+            try {
+                requestRebind(ComponentName(context.applicationContext, ClipNotificationListener::class.java))
+            } catch (_: Exception) {
+            }
+        }
     }
 
     @Volatile private var lastOtp: String = ""
@@ -16,11 +33,17 @@ class ClipNotificationListener : NotificationListenerService() {
 
     override fun onListenerConnected() {
         super.onListenerConnected()
+        instance = this
         isListenerConnected = true
+        if (Prefs(this).deepFreezeActive) {
+            try { requestUnbind() } catch (_: Exception) {}
+            return
+        }
         sendBroadcast(Intent(ClipSyncService.ACTION_STATE_CHANGED).setPackage(packageName))
     }
 
     override fun onListenerDisconnected() {
+        if (instance === this) instance = null
         isListenerConnected = false
         sendBroadcast(Intent(ClipSyncService.ACTION_STATE_CHANGED).setPackage(packageName))
         super.onListenerDisconnected()
@@ -33,7 +56,7 @@ class ClipNotificationListener : NotificationListenerService() {
         if (sbn.isOngoing) return
 
         val prefs = Prefs(this)
-        if (!prefs.autoForwardOtp || !prefs.serviceEnabled || !prefs.isConfigured()) return
+        if (prefs.deepFreezeActive || prefs.receiveOnly || !prefs.autoForwardOtp || !prefs.serviceEnabled || !prefs.isConfigured()) return
 
         val blocked = prefs.blockedApps.split(",").map { it.trim().lowercase() }.filter { it.isNotEmpty() }
         if (blocked.any { pkg.contains(it) }) return
@@ -51,7 +74,6 @@ class ClipNotificationListener : NotificationListenerService() {
         lastOtp = otp
         lastOtpAt = now
 
-        // Beam ONLY the clean OTP as a 30s Ghost clip!
         ClipSyncService.sendOtp(this, otp)
     }
 }
