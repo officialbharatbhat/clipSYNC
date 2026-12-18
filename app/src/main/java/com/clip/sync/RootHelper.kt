@@ -57,6 +57,10 @@ object RootHelper {
             pm grant $packageName android.permission.READ_MEDIA_IMAGES 2>&1 || true
             appops set $packageName READ_CLIPBOARD allow 2>&1 || true
             appops set $packageName SYSTEM_ALERT_WINDOW allow 2>&1 || true
+            appops set $packageName RUN_IN_BACKGROUND allow 2>&1 || true
+            appops set $packageName RUN_ANY_IN_BACKGROUND allow 2>&1 || true
+            appops set $packageName START_FOREGROUND allow 2>&1 || true
+            appops set $packageName AUTO_START allow 2>&1 || true
             dumpsys deviceidle whitelist +$packageName 2>&1 || true
             cmd notification allow_listener $notifListener 2>&1 || true
             CUR=$(settings get secure enabled_accessibility_services)

@@ -284,9 +284,9 @@ class ClipSyncService : Service() {
 
     private val networkCallback = object : ConnectivityManager.NetworkCallback() {
         override fun onAvailable(network: Network) {
-            if (!isRunning || !prefs.serviceEnabled) return
             val switched = lastActiveNetwork != null && lastActiveNetwork != network
             lastActiveNetwork = network
+            if (!isRunning || !prefs.serviceEnabled) return
             reconnectAttempt = 0
             consecutiveDisconnects = 0
             if (prefs.lanTurbo) {
@@ -295,6 +295,16 @@ class ClipSyncService : Service() {
             if (!isConnected || switched) {
                 acquireBriefWakeLock(5_000L)
                 connectNow(force = true, silent = true)
+            } else {
+                val (bat, chg) = getBatteryInfo()
+                supabase.updatePresence(
+                    prefs.deviceId,
+                    prefs.deviceName,
+                    prefs.deviceRole,
+                    lanSync.getLocalWifiIpv4(),
+                    bat,
+                    chg
+                )
             }
             drainOfflineQueue()
         }
@@ -635,6 +645,10 @@ class ClipSyncService : Service() {
                 isRunning = true
                 ensureForeground()
                 connectNow(force = false)
+                // Re-ping QS tile after boot/start so SystemUI clears any stale Unavailable state
+                ClipPowerTileService.requestUpdate(this)
+                mainHandler.postDelayed({ ClipPowerTileService.requestUpdate(this) }, 3_000L)
+                mainHandler.postDelayed({ ClipPowerTileService.requestUpdate(this) }, 10_000L)
                 return START_STICKY
             }
         }
@@ -820,9 +834,14 @@ class ClipSyncService : Service() {
             }
             reconnectAttempt++
             delay(delaySec * 1000L)
-            if (isRunning && prefs.serviceEnabled && !isConnected && connectivityManager.activeNetwork != null) {
+            if (!isRunning || !prefs.serviceEnabled || isConnected) return@launch
+            if (connectivityManager.activeNetwork != null) {
                 acquireBriefWakeLock(5_000L)
                 connectNow(force = true, silent = consecutiveDisconnects < 2)
+            } else {
+                // Network not ready yet (e.g. right after reboot); keep retrying until up
+                reconnectJob = null
+                scheduleReconnect()
             }
         }
     }
@@ -1567,6 +1586,7 @@ class ClipSyncService : Service() {
         statusText = "Stopped"
         onlineDevices = emptyList()
         lanDevices = emptyList()
+        mainHandler.removeCallbacksAndMessages(null)
         cancelKeepaliveAlarm()
         reconnectJob?.cancel()
         watchdogJob?.cancel()
